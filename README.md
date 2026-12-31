@@ -1,11 +1,11 @@
 # 审计底稿自动填写工具（全部科目版）
 
-本地运行，数据不出本机。依赖：`pip install openpyxl`。
+本地运行，数据不出本机。依赖：`pip install openpyxl customtkinter`（图形界面需 customtkinter）。
 
 ## 使用方法（推荐：图形界面）
 
 1. 解压压缩包，里面有 `audit_tool_gui.py`、`audit_gui.bat`、`audit_pilot_fill.py`、`audit_fill.bat`、`audit_fill_batch.bat` 和 `templates` 文件夹（86 个底稿模板）。
-2. 双击 `audit_gui.bat` 打开软件（首次运行自动安装 openpyxl；需已安装 Python 3）。
+2. 双击 `audit_gui.bat` 打开软件（首次运行自动安装 openpyxl 和 customtkinter；需已安装 Python 3）。
 3. 选科目余额表（必填）、序时账（可选，用于账龄/月度分析/抽样/截止测试），或选“多公司批量文件夹”模式；填被审计单位和截止日。
 4. 在下方按循环分组勾选要出的底稿（可全选/按组全选/搜索过滤；4 个手工模板 GX3、SX6、SX10、SX15 不可选）。
 5. 点“开始填写”，日志里逐个模板显示进度；跑完点“打开输出文件夹”查看。`output/填写汇总.json` 记录填了哪些、跳过哪些及原因。
@@ -93,6 +93,12 @@ python audit_pilot_fill.py --balance 科目余额表.xlsx --journal 序时账.xl
 - 新增 `audit_tool_gui.py` + `audit_gui.bat`：双击打开软件，选文件、填公司名和截止日，按循环分组勾选要出的底稿（搜索过滤、全选/按组全选），点“开始填写”；后台线程运行，界面不卡顿，日志逐个模板显示进度，跑完可一键打开输出文件夹。勾选通过 `--only` 传给填写引擎，只生成所选底稿。
 - 包内已删除前期试点底稿（3 张）和全部底稿样例（11 张）等样例输出文件，只保留工具、86 个模板、README 和核验报告；旧压缩包名“审计底稿工具试点包.zip”由“审计底稿工具.zip”取代。样例输出仍可在内部核验目录找到。
 - 注意：本机 Linux 沙箱无法生成 Windows 的 .exe（PyInstaller 在 Linux 上只能生成 Linux 程序），因此交付为 Python 脚本 + 启动器；Windows 上双击 `audit_gui.bat` 即可使用，需已安装 Python 3。
+
+## 图形界面 v1.0.8 改版（2026-12-31，CustomTkinter 重做）
+
+- 界面改用 CustomTkinter：原生圆角控件（圆角按钮/输入框/复选框/进度条/滚动清单），不再手绘复选框、不再全局拦截滚轮；配色收敛为浅灰冷色底 + 白卡 + 现代蓝主色，选中卡片浅蓝底 + 蓝边；单家/批量切换为分段式圆角切换。
+- 功能全部不变：单家/批量、文件选择、7 组 86 个模板勾选（4 个手工模板不可选）、搜索过滤、分组收起/展开、勾选记忆、后台线程 + 进度条、run.log、settings.json。
+- ⚠️ 打包 exe 必须用新版 workflow：PyInstaller 命令要加 `--collect-all customtkinter`，并 `pip install customtkinter`。详见 `BUILD-WINDOWS-EXE.md` 开头——workflow 文件需在浏览器里手动粘贴替换，Muse 的 GitHub 令牌改不了它；没替换之前云端构建出的 exe 仍是旧版界面（或构建失败）。
 
 ## 股利利息与输出文件名（2026-12-31 更新）
 
