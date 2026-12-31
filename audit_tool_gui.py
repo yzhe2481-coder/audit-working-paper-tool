@@ -12,12 +12,20 @@
   4. 点"开始填写"，跑完点"打开输出文件夹"查看。
   5. 出错时看运行日志（exe 旁边的 run.log，或点"查看运行日志"）。
 
-界面说明（v1.0.5 重设计）:
+界面说明（v1.0.7 重设计，先查了 2025-2026 年桌面 UI 设计再动手）:
+  设计依据：Microsoft Fluent 2（Windows 11 当代设计语言，2026 年仍是
+  现行标准）+ 当代仪表盘设计规范（shadcn / 12 个生产级仪表盘的共性）：
+  - 4px 间距网格（4/8/12/16/24），圆角 8px，Segoe UI Variable 字体，
+    字号层级 16 标题 / 11 分组 / 10 正文 / 9 辅助，最多 3 种字重。
+  - 浅灰 Mica 式页面底色 #f3f3f3，白色卡片 + 1px 细边框（不用重阴影，
+    用色调区分层级），Win11 蓝 #0f6cbd 作唯一主色。
+  - 底稿选择改成响应式卡片网格：宽屏 3 列、中屏 2 列、窄屏 1 列，
+    每张卡片是独立的圆角小卡（复选框 + 前缀徽章 + 名称），选中态整张
+    卡变浅蓝底 + 蓝边，不再是一行一条占满整屏。
   - 只用 Python 标准库 tkinter（clam 主题 + 自定义样式），PyInstaller
     --onefile --windowed 可直接打包，不引入第三方依赖。
   - 复选框不用 ttk.Checkbutton：clam 主题在 Windows 上把选中态画成
-    交叉的 ×，且字号小时难以辨认。这里用 Canvas 手绘圆角方框 +
-    白色对勾折线（✓），选中态明确无歧义。
+    交叉的 ×。这里用 Canvas 手绘圆角方框 + 白色对勾折线（✓）。
   - 分组可收缩：每个循环分组标题带 ▾/▸ 切换箭头，点标题收起/展开
     该组；收起只隐藏行，不丢失勾选状态，折叠状态记入 settings.json；
     搜索时有匹配的分组自动展开，滚动区域每次重建后都重新计算。
@@ -51,24 +59,31 @@ APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
-VERSION = "v1.0.6"
+VERSION = "v1.0.7"
 
-# ---------------- 配色（现代扁平、克制） ----------------
-C_BG = "#eef2f7"        # 页面底色
+# ---------------- 配色：Fluent 2 / Win11 当代规范 ----------------
+# 页面底 #f3f3f3（Mica 式浅灰），卡片白底 + 1px 细边，唯一主色 Win11 蓝。
+C_BG = "#f3f3f3"        # 页面底色
 C_CARD = "#ffffff"      # 卡片底色
-C_NAVY = "#16324f"      # 顶栏 / 标题
-C_NAVY_SUB = "#a9c2da"  # 顶栏副标题
-C_ACCENT = "#2563eb"    # 主色
-C_ACCENT_DARK = "#1d4ed8"
-C_ACCENT_SOFT = "#e8eefc"  # 前缀徽章底
-C_TEXT = "#1f2937"
-C_MUTED = "#64748b"
-C_BORDER = "#dbe2ea"
-C_HOVER = "#f1f5f9"
-C_ROW_LINE = "#eef2f7"
+C_ACCENT = "#0f6cbd"    # Win11 主色
+C_ACCENT_DARK = "#0a5a9e"
+C_ACCENT_SOFT = "#e5f1fb"  # 选中卡片 / 徽章底
+C_ACCENT_BORDER = "#a8d0f0"
+C_TEXT = "#1b1b1b"
+C_MUTED = "#616161"
+C_BORDER = "#e0e0e0"
+C_HOVER = "#f5f5f5"
 C_LOG_BG = "#1e293b"
 C_LOG_FG = "#e2e8f0"
-C_OK = "#15803d"
+
+# 字体：Segoe UI Variable（Win11 当代字体），Linux 沙箱没有则回退系统字体
+FONT = "Segoe UI Variable"
+try:
+    import tkinter.font as _tkfont
+    if FONT not in _tkfont.families():
+        FONT = "Segoe UI"
+except Exception:  # noqa: BLE001
+    FONT = "Segoe UI"
 
 
 def log_to_file(text):
@@ -116,7 +131,7 @@ CYCLES = [
 CYCLE_ORDER = ["采购与付款", "工薪与人事", "生产与仓储", "销售与收款",
                "筹资与投资", "固定资产及其他长期资产", "货币资金"]
 CYCLE_OF = {p: name for p, name in CYCLES}
-MANUAL_NOTE = "手工模板，暂不支持自动填写"
+MANUAL_NOTE = "手工模板"
 MANUAL_PREFIXES = {"GX3", "SX6", "SX10", "SX15"}
 
 
@@ -165,14 +180,15 @@ class QueueWriter:
         pass
 
 
-class CheckRow(tk.Frame):
-    """一行底稿：手绘复选框（圆角方框 + 白色对勾折线，绝不是 ×）
-    + 前缀徽章 + 名称。整行可点，悬停高亮。"""
+class CheckCard(tk.Frame):
+    """一张底稿卡片：手绘复选框（圆角方框 + 白色对勾折线，绝不是 ×）
+    + 前缀徽章 + 名称。选中态整张卡变浅蓝底 + 蓝边。整卡可点，悬停高亮。"""
 
-    BOX = 22  # 复选框边长
+    BOX = 20  # 复选框边长
 
     def __init__(self, parent, prefix, name, var, manual, on_toggle):
-        super().__init__(parent, bg=C_CARD)
+        super().__init__(parent, bg=C_CARD,
+                         highlightbackground=C_BORDER, highlightthickness=1)
         self.var = var
         self.manual = manual
         self.on_toggle = on_toggle
@@ -180,20 +196,22 @@ class CheckRow(tk.Frame):
 
         self.box = tk.Canvas(self, width=self.BOX, height=self.BOX,
                              bg=C_CARD, highlightthickness=0)
-        self.box.pack(side="left", padx=(10, 2), pady=5)
+        self.box.pack(side="left", padx=(10, 2), pady=10)
         badge = tk.Label(self, text=prefix, bg=C_ACCENT_SOFT,
-                         fg=C_ACCENT_DARK, font=("", 10, "bold"),
+                         fg=C_ACCENT_DARK, font=(FONT, 10, "bold"),
                          width=5, anchor="center")
         badge.pack(side="left", padx=(6, 2))
+        self._badge = badge
         fg = C_MUTED if manual else C_TEXT
         self.name_lbl = tk.Label(self, text=name, bg=C_CARD, fg=fg,
-                                 font=("", 10), anchor="w")
+                                 font=(FONT, 10), anchor="w", wraplength=230,
+                                 justify="left")
         self.name_lbl.pack(side="left", fill="x", expand=True, padx=(6, 4))
         if manual:
-            tk.Label(self, text=MANUAL_NOTE, bg=C_CARD, fg="#94a3b8",
-                     font=("", 9)).pack(side="right", padx=(4, 12))
-        self._draw()
-        self.var.trace_add("write", lambda *a: self._draw())
+            tk.Label(self, text=MANUAL_NOTE, bg=C_CARD, fg="#9e9e9e",
+                     font=(FONT, 9)).pack(side="right", padx=(4, 10))
+        self._apply_state()
+        self.var.trace_add("write", lambda *a: self._apply_state())
         if not manual:
             for w in (self, self.box, badge, self.name_lbl):
                 w.bind("<Button-1>", lambda e: self.toggle())
@@ -207,42 +225,53 @@ class CheckRow(tk.Frame):
 
     def _set_hover(self, on):
         self._hover = on
-        bg = C_HOVER if on else C_CARD
-        self.configure(bg=bg)
-        self.box.configure(bg=bg)
-        # 前缀徽章保持浅蓝底不变，只改行底色和名称底色
-        self.name_lbl.configure(bg=bg)
+        self._apply_state()
 
-    def _draw(self):
-        # 清单重建会销毁旧行，但 BooleanVar 的 trace 可能随后仍被触发
-        # （如全选时对已销毁行 set）；已销毁直接跳过。
+    def _apply_state(self):
+        # 清单重建会销毁旧卡，但 BooleanVar 的 trace 可能随后仍被触发
+        # （如全选时对已销毁卡 set）；已销毁直接跳过。
         if not self.box.winfo_exists():
             return
+        checked = bool(self.var.get()) and not self.manual
+        if self.manual:
+            bg = "#fafafa"
+            border = "#e8e8e8"
+        elif checked:
+            bg = C_ACCENT_SOFT
+            border = C_ACCENT
+        elif self._hover:
+            bg = C_HOVER
+            border = "#c7c7c7"
+        else:
+            bg = C_CARD
+            border = C_BORDER
+        self.configure(bg=bg, highlightbackground=border)
+        self.box.configure(bg=bg)
+        self.name_lbl.configure(bg=bg)
+        self._badge.configure(bg=C_ACCENT_SOFT if not self.manual else "#eeeeee")
         c = self.box
         c.delete("all")
-        checked = bool(self.var.get())
         if self.manual:
-            # 手工模板：灰色空框，不可点
             c.create_rectangle(2, 2, self.BOX - 1, self.BOX - 1,
-                               outline="#cbd5e1", width=1.5, fill="#f8fafc")
+                               outline="#c7c7c7", width=1.5, fill="#fafafa")
             return
         if checked:
             c.create_rectangle(2, 2, self.BOX - 1, self.BOX - 1,
                                outline=C_ACCENT, width=1.5, fill=C_ACCENT)
             # 白色对勾：两段折线，明确不是 ×
-            c.create_line(6, 12, 10, 16, 16, 8, fill="white",
+            c.create_line(5, 11, 9, 15, 15, 7, fill="white",
                           width=2.5, capstyle="round", joinstyle="round")
         else:
             c.create_rectangle(2, 2, self.BOX - 1, self.BOX - 1,
-                               outline="#94a3b8", width=1.5, fill="white")
+                               outline="#8a8886", width=1.5, fill="white")
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("审计底稿自动填写工具")
-        self.geometry("1080x880")
-        self.minsize(920, 720)
+        self.geometry("1160x900")
+        self.minsize(860, 680)
         self.configure(background=C_BG)
         self._setup_style()
         self.log_q = queue.Queue()
@@ -251,6 +280,8 @@ class App(tk.Tk):
         # 每组是否收起（默认全部展开；_apply_settings 会从 settings 恢复）
         self.collapsed = {cycle: False for cycle in CYCLE_ORDER}
         self.settings = load_settings()
+        self._grid_cols_cached = 3
+        self._relayout_after = None
         self._build_templates()
         self._build_ui()
         self._apply_settings()
@@ -269,32 +300,25 @@ class App(tk.Tk):
         style.configure("TFrame", background=C_BG)
         style.configure("Card.TFrame", background=C_CARD)
         style.configure("TLabel", background=C_BG, foreground=C_TEXT,
-                        font=("", 10))
+                        font=(FONT, 10))
         style.configure("Card.TLabel", background=C_CARD, foreground=C_TEXT,
-                        font=("", 10))
+                        font=(FONT, 10))
         style.configure("Muted.TLabel", background=C_BG, foreground=C_MUTED,
-                        font=("", 9))
+                        font=(FONT, 9))
         style.configure("CardMuted.TLabel", background=C_CARD,
-                        foreground=C_MUTED, font=("", 9))
-        style.configure("TEntry", padding=6, font=("", 10),
-                        fieldbackground="white")
-        style.configure("TRadiobutton", background=C_CARD, font=("", 10))
-        style.configure("TButton", padding=(12, 6), font=("", 10))
-        style.configure("Accent.TButton", background=C_ACCENT,
-                        foreground="white", font=("", 11, "bold"))
-        style.map("Accent.TButton",
-                  background=[("active", C_ACCENT_DARK),
-                              ("disabled", "#93c5fd")],
-                  foreground=[("disabled", "#e0e7ff")])
-        style.configure("Link.TButton", padding=(4, 2), font=("", 9),
+                        foreground=C_MUTED, font=(FONT, 9))
+        style.configure("TEntry", padding=7, font=(FONT, 10),
+                        fieldbackground="white", bordercolor=C_BORDER)
+        style.configure("TButton", padding=(12, 6), font=(FONT, 10))
+        style.configure("Link.TButton", padding=(4, 2), font=(FONT, 9),
                         foreground=C_ACCENT, background=C_CARD,
                         borderwidth=0, relief="flat")
         style.map("Link.TButton", foreground=[("active", C_ACCENT_DARK)],
                   background=[("active", C_HOVER)])
         style.configure("Horizontal.TProgressbar", background=C_ACCENT,
-                        troughcolor="#e2e8f0", thickness=10)
-        style.configure("TScrollbar", background="#cbd5e1",
-                        troughcolor="#f1f5f9", arrowcolor="#64748b")
+                        troughcolor="#e5e5e5", thickness=6)
+        style.configure("TScrollbar", background="#c7c7c7",
+                        troughcolor=C_BG, arrowcolor=C_MUTED)
 
     # ---------------- 模板清单 ----------------
     def _build_templates(self):
@@ -313,58 +337,59 @@ class App(tk.Tk):
     def _build_ui(self):
         self._run_controls = []  # 运行期间禁用的控件，跑完恢复
 
-        # ===== 顶栏 =====
-        header = tk.Frame(self, bg=C_NAVY, height=66)
+        # ===== 顶栏：白底 + 标题 + 版本徽章（Fluent 风格） =====
+        header = tk.Frame(self, bg=C_CARD, height=64,
+                          highlightbackground=C_BORDER, highlightthickness=1)
         header.pack(fill="x")
         header.pack_propagate(False)
-        tk.Label(header, text="审计底稿自动填写工具", bg=C_NAVY, fg="white",
-                 font=("", 16, "bold")).pack(side="left", padx=(18, 10),
-                                              pady=14)
+        tk.Label(header, text="审计底稿自动填写工具", bg=C_CARD, fg=C_TEXT,
+                 font=(FONT, 16, "bold")).pack(side="left", padx=(20, 12),
+                                               pady=16)
         tk.Label(header, text="金蝶序时账 + 科目余额表  →  审计底稿",
-                 bg=C_NAVY, fg=C_NAVY_SUB, font=("", 10)).pack(
-            side="left", pady=18)
-        tk.Label(header, text=VERSION, bg="#24466b", fg="#dbeafe",
-                 font=("", 9, "bold"), padx=8, pady=3).pack(
-            side="right", padx=18, pady=20)
+                 bg=C_CARD, fg=C_MUTED, font=(FONT, 10)).pack(
+            side="left", pady=20)
+        tk.Label(header, text=VERSION, bg=C_ACCENT_SOFT, fg=C_ACCENT_DARK,
+                 font=(FONT, 9, "bold"), padx=10, pady=4).pack(
+            side="right", padx=20, pady=20)
 
-        # ===== 步骤条 =====
+        # ===== 步骤指示：数字 + 文字，轻量不抢戏 =====
         steps = tk.Frame(self, bg=C_BG)
-        steps.pack(fill="x", padx=16, pady=(12, 4))
-        for i, txt in enumerate(("1  选择文件", "2  选择底稿", "3  开始填写")):
-            pill = tk.Label(steps, text=txt, bg=C_ACCENT_SOFT,
-                            fg=C_ACCENT_DARK, font=("", 10, "bold"),
-                            padx=12, pady=4)
-            pill.pack(side="left")
+        steps.pack(fill="x", padx=20, pady=(14, 4))
+        for i, txt in enumerate(("选择文件", "选择底稿", "开始填写")):
+            tk.Label(steps, text=str(i + 1), bg=C_ACCENT, fg="white",
+                     font=(FONT, 10, "bold"), width=2).pack(side="left")
+            tk.Label(steps, text=txt, bg=C_BG, fg=C_TEXT,
+                     font=(FONT, 10, "bold")).pack(side="left", padx=(6, 2))
             if i < 2:
-                tk.Label(steps, text="─ ─ ›", bg=C_BG, fg="#94a3b8",
-                         font=("", 10)).pack(side="left", padx=6)
+                tk.Label(steps, text="───", bg=C_BG, fg="#c7c7c7",
+                         font=(FONT, 10)).pack(side="left", padx=10)
 
         main = tk.Frame(self, bg=C_BG)
-        main.pack(fill="both", expand=True, padx=16, pady=8)
+        main.pack(fill="both", expand=True, padx=20, pady=8)
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(1, weight=1)  # 底稿清单占满剩余高度
 
         # ===== 卡片 1：输入文件 =====
         card1 = tk.Frame(main, bg=C_CARD, highlightbackground=C_BORDER,
                          highlightthickness=1)
-        card1.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        card1.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         card1.grid_columnconfigure(1, weight=1)
-        tk.Label(card1, text="输入文件", bg=C_CARD, fg=C_NAVY,
-                 font=("", 12, "bold")).grid(row=0, column=0, sticky="w",
-                                             padx=14, pady=(10, 2))
-        # 模式切换：分段按钮
-        mode_box = tk.Frame(card1, bg=C_CARD)
-        mode_box.grid(row=0, column=1, sticky="e", padx=14, pady=(10, 2))
+        tk.Label(card1, text="输入文件", bg=C_CARD, fg=C_TEXT,
+                 font=(FONT, 12, "bold")).grid(row=0, column=0, sticky="w",
+                                               padx=16, pady=(12, 4))
+        # 模式切换：分段式圆角切换（Fluent SegmentedControl 风格）
+        mode_box = tk.Frame(card1, bg="#ececec")
+        mode_box.grid(row=0, column=1, sticky="e", padx=16, pady=(12, 4))
         self._mode_single_btn = tk.Button(
-            mode_box, text="单家公司", font=("", 10, "bold"),
-            relief="flat", padx=14, pady=5,
+            mode_box, text="单家公司", font=(FONT, 10, "bold"),
+            relief="flat", padx=16, pady=6,
             command=lambda: self._set_mode("single"))
-        self._mode_single_btn.pack(side="left")
+        self._mode_single_btn.pack(side="left", padx=2, pady=2)
         self._mode_batch_btn = tk.Button(
-            mode_box, text="多公司批量", font=("", 10, "bold"),
-            relief="flat", padx=14, pady=5,
+            mode_box, text="多公司批量", font=(FONT, 10, "bold"),
+            relief="flat", padx=16, pady=6,
             command=lambda: self._set_mode("batch"))
-        self._mode_batch_btn.pack(side="left")
+        self._mode_batch_btn.pack(side="left", padx=2, pady=2)
         self.mode = tk.StringVar(value="single")
 
         self.balance_var = tk.StringVar()
@@ -378,66 +403,63 @@ class App(tk.Tk):
         self.single_frame.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.single_frame.grid_columnconfigure(1, weight=1)
         tk.Label(self.single_frame, text="科目余额表", bg=C_CARD,
-                 fg=C_TEXT, font=("", 10)).grid(row=0, column=0, sticky="e",
-                                                padx=(14, 6), pady=5)
+                 fg=C_TEXT, font=(FONT, 10)).grid(row=0, column=0, sticky="e",
+                                                  padx=(16, 8), pady=6)
         ttk.Entry(self.single_frame, textvariable=self.balance_var).grid(
-            row=0, column=1, sticky="ew", padx=2, pady=5)
-        b1 = ttk.Button(self.single_frame, text="浏览…",
-                        command=self._pick_balance)
-        b1.grid(row=0, column=2, padx=(6, 14), pady=5)
+            row=0, column=1, sticky="ew", padx=2, pady=6)
+        b1 = self._ghost_button(self.single_frame, "浏览…", self._pick_balance)
+        b1.grid(row=0, column=2, padx=(8, 16), pady=6)
         tk.Label(self.single_frame, text="序时账（可选）", bg=C_CARD,
-                 fg=C_TEXT, font=("", 10)).grid(row=1, column=0, sticky="e",
-                                                padx=(14, 6), pady=5)
+                 fg=C_TEXT, font=(FONT, 10)).grid(row=1, column=0, sticky="e",
+                                                  padx=(16, 8), pady=6)
         ttk.Entry(self.single_frame, textvariable=self.journal_var).grid(
-            row=1, column=1, sticky="ew", padx=2, pady=5)
-        b2 = ttk.Button(self.single_frame, text="浏览…",
-                        command=self._pick_journal)
-        b2.grid(row=1, column=2, padx=(6, 14), pady=5)
+            row=1, column=1, sticky="ew", padx=2, pady=6)
+        b2 = self._ghost_button(self.single_frame, "浏览…", self._pick_journal)
+        b2.grid(row=1, column=2, padx=(8, 16), pady=6)
         tk.Label(self.single_frame,
                  text="序时账用于账龄、月度分析、抽样、截止测试；不选也能出明细底稿。",
-                 bg=C_CARD, fg=C_MUTED, font=("", 9)).grid(
-            row=2, column=1, sticky="w", padx=2, pady=(0, 8))
+                 bg=C_CARD, fg=C_MUTED, font=(FONT, 9)).grid(
+            row=2, column=1, sticky="w", padx=2, pady=(0, 10))
         self._run_controls += [b1, b2]
 
         self.batch_frame = tk.Frame(card1, bg=C_CARD)
         self.batch_frame.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.batch_frame.grid_columnconfigure(1, weight=1)
         tk.Label(self.batch_frame, text="批量文件夹", bg=C_CARD,
-                 fg=C_TEXT, font=("", 10)).grid(row=0, column=0, sticky="e",
-                                                padx=(14, 6), pady=5)
+                 fg=C_TEXT, font=(FONT, 10)).grid(row=0, column=0, sticky="e",
+                                                  padx=(16, 8), pady=6)
         ttk.Entry(self.batch_frame, textvariable=self.batch_var).grid(
-            row=0, column=1, sticky="ew", padx=2, pady=5)
-        b3 = ttk.Button(self.batch_frame, text="浏览…",
-                        command=self._pick_batch)
-        b3.grid(row=0, column=2, padx=(6, 14), pady=5)
+            row=0, column=1, sticky="ew", padx=2, pady=6)
+        b3 = self._ghost_button(self.batch_frame, "浏览…", self._pick_batch)
+        b3.grid(row=0, column=2, padx=(8, 16), pady=6)
         tk.Label(self.batch_frame,
                  text="每家一个子文件夹，内放余额表 + 序时账；文件夹名可带 _YYYY-MM-DD 作截止日。",
-                 bg=C_CARD, fg=C_MUTED, font=("", 9)).grid(
-            row=1, column=1, sticky="w", padx=2, pady=(0, 8))
+                 bg=C_CARD, fg=C_MUTED, font=(FONT, 9)).grid(
+            row=1, column=1, sticky="w", padx=2, pady=(0, 10))
         self.batch_frame.grid_remove()
         self._run_controls += [b3]
 
         info = tk.Frame(card1, bg=C_CARD)
-        info.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 10))
+        info.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 12))
         info.grid_columnconfigure(1, weight=1)
         info.grid_columnconfigure(3, weight=1)
         tk.Label(info, text="被审计单位", bg=C_CARD, fg=C_TEXT,
-                 font=("", 10)).grid(row=0, column=0, sticky="e",
-                                     padx=(14, 6), pady=5)
+                 font=(FONT, 10)).grid(row=0, column=0, sticky="e",
+                                       padx=(16, 8), pady=6)
         ttk.Entry(info, textvariable=self.company_var).grid(
-            row=0, column=1, sticky="ew", padx=2, pady=5)
+            row=0, column=1, sticky="ew", padx=2, pady=6)
         tk.Label(info, text="截止日", bg=C_CARD, fg=C_TEXT,
-                 font=("", 10)).grid(row=0, column=2, sticky="e",
-                                     padx=(10, 6), pady=5)
+                 font=(FONT, 10)).grid(row=0, column=2, sticky="e",
+                                       padx=(12, 8), pady=6)
         ttk.Entry(info, textvariable=self.cutoff_var, width=14).grid(
-            row=0, column=3, sticky="w", padx=2, pady=5)
+            row=0, column=3, sticky="w", padx=2, pady=6)
         tk.Label(info, text="输出目录", bg=C_CARD, fg=C_TEXT,
-                 font=("", 10)).grid(row=1, column=0, sticky="e",
-                                     padx=(14, 6), pady=5)
+                 font=(FONT, 10)).grid(row=1, column=0, sticky="e",
+                                       padx=(16, 8), pady=6)
         ttk.Entry(info, textvariable=self.out_var).grid(
-            row=1, column=1, columnspan=2, sticky="ew", padx=2, pady=5)
-        b4 = ttk.Button(info, text="浏览…", command=self._pick_out)
-        b4.grid(row=1, column=3, sticky="w", padx=(6, 14), pady=5)
+            row=1, column=1, columnspan=2, sticky="ew", padx=2, pady=6)
+        b4 = self._ghost_button(info, "浏览…", self._pick_out)
+        b4.grid(row=1, column=3, sticky="w", padx=(8, 16), pady=6)
         self._run_controls += [b4]
 
         # ===== 卡片 2：选择底稿（占满剩余高度） =====
@@ -447,30 +469,29 @@ class App(tk.Tk):
         card2.grid_columnconfigure(0, weight=1)
         card2.grid_rowconfigure(1, weight=1)
         head = tk.Frame(card2, bg=C_CARD)
-        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
-        tk.Label(head, text="选择要出的底稿", bg=C_CARD, fg=C_NAVY,
-                 font=("", 12, "bold")).pack(side="left")
+        head.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        tk.Label(head, text="选择要出的底稿", bg=C_CARD, fg=C_TEXT,
+                 font=(FONT, 12, "bold")).pack(side="left")
         self.count_var = tk.StringVar()
         tk.Label(head, textvariable=self.count_var, bg=C_CARD,
-                 fg=C_MUTED, font=("", 10)).pack(side="left", padx=(10, 0))
-        ttk.Button(head, text="全部收起",
-                   command=self._collapse_all).pack(side="right", padx=(4, 0))
-        ttk.Button(head, text="全部展开",
-                   command=self._expand_all).pack(side="right", padx=(4, 0))
-        ttk.Button(head, text="全不选",
-                   command=self._select_none).pack(side="right", padx=(4, 0))
-        ttk.Button(head, text="全选",
-                   command=self._select_all).pack(side="right")
+                 fg=C_MUTED, font=(FONT, 10)).pack(side="left", padx=(10, 0))
+        self._ghost_button(head, "全部收起", self._collapse_all).pack(
+            side="right", padx=(4, 0))
+        self._ghost_button(head, "全部展开", self._expand_all).pack(
+            side="right", padx=(4, 0))
+        self._ghost_button(head, "全不选", self._select_none).pack(
+            side="right", padx=(4, 0))
+        self._ghost_button(head, "全选", self._select_all).pack(side="right")
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *a: self._rebuild_checklist())
-        search = ttk.Entry(head, textvariable=self.search_var, width=24)
-        search.pack(side="right", padx=(0, 10))
+        search = ttk.Entry(head, textvariable=self.search_var, width=22)
+        search.pack(side="right", padx=(0, 12))
         tk.Label(head, text="搜索", bg=C_CARD, fg=C_MUTED,
-                 font=("", 10)).pack(side="right", padx=(0, 4))
+                 font=(FONT, 10)).pack(side="right", padx=(0, 6))
         self._update_count()
 
         list_wrap = tk.Frame(card2, bg=C_CARD)
-        list_wrap.grid(row=1, column=0, sticky="nsew", padx=(6, 2), pady=(0, 8))
+        list_wrap.grid(row=1, column=0, sticky="nsew", padx=(8, 2), pady=(0, 10))
         list_wrap.grid_columnconfigure(0, weight=1)
         list_wrap.grid_rowconfigure(0, weight=1)
         self._check_canvas = tk.Canvas(list_wrap, bg=C_CARD,
@@ -486,9 +507,7 @@ class App(tk.Tk):
             lambda e: self._check_canvas.configure(
                 scrollregion=self._check_canvas.bbox("all")))
         self._check_canvas.bind(
-            "<Configure>",
-            lambda e: self._check_canvas.itemconfig(
-                self._check_win, width=e.width))
+            "<Configure>", self._on_canvas_resize)
         self._check_canvas.configure(yscrollcommand=self._check_scrollbar.set)
         self._check_canvas.grid(row=0, column=0, sticky="nsew")
         self._check_scrollbar.grid(row=0, column=1, sticky="ns")
@@ -497,51 +516,59 @@ class App(tk.Tk):
         # ===== 底部操作条 =====
         action = tk.Frame(main, bg=C_CARD, highlightbackground=C_BORDER,
                           highlightthickness=1)
-        action.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        action.grid(row=2, column=0, sticky="ew", pady=(12, 0))
         action.grid_columnconfigure(2, weight=1)
         self.run_btn = tk.Button(action, text="▶  开始填写",
                                  bg=C_ACCENT, fg="white",
                                  activebackground=C_ACCENT_DARK,
                                  activeforeground="white",
-                                 font=("", 11, "bold"), relief="flat",
-                                 padx=22, pady=9, command=self._run)
-        self.run_btn.pack(side="left", padx=14, pady=10)
-        ttk.Button(action, text="打开输出文件夹",
-                   command=self._open_out).pack(side="left", padx=4)
-        ttk.Button(action, text="查看运行日志",
-                   command=self._open_log).pack(side="left", padx=4)
+                                 font=(FONT, 11, "bold"), relief="flat",
+                                 padx=26, pady=10, command=self._run)
+        self.run_btn.pack(side="left", padx=16, pady=12)
+        self._ghost_button(action, "打开输出文件夹",
+                           self._open_out).pack(side="left", padx=4)
+        self._ghost_button(action, "查看运行日志",
+                           self._open_log).pack(side="left", padx=4)
         self.progress = ttk.Progressbar(action, mode="determinate",
-                                        length=200, maximum=100)
-        self.progress.pack(side="left", padx=(14, 6), pady=10)
+                                        length=220, maximum=100)
+        self.progress.pack(side="left", padx=(16, 8), pady=12)
         self.pct_var = tk.StringVar(value="")
         tk.Label(action, textvariable=self.pct_var, bg=C_CARD,
-                 fg=C_MUTED, font=("", 9), width=5).pack(side="left")
+                 fg=C_MUTED, font=(FONT, 9), width=5).pack(side="left")
         self.status_var = tk.StringVar(value="就绪")
         tk.Label(action, textvariable=self.status_var, bg=C_CARD,
-                 fg=C_NAVY, font=("", 10)).pack(side="left", padx=(8, 4))
+                 fg=C_TEXT, font=(FONT, 10)).pack(side="left", padx=(8, 4))
 
         # ===== 运行日志（深色终端风，固定高度不抢空间） =====
         log_card = tk.Frame(main, bg=C_CARD, highlightbackground=C_BORDER,
                             highlightthickness=1)
-        log_card.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        log_card.grid(row=3, column=0, sticky="ew", pady=(12, 0))
         log_head = tk.Frame(log_card, bg=C_CARD)
         log_head.pack(fill="x")
-        tk.Label(log_head, text="运行日志", bg=C_CARD, fg=C_NAVY,
-                 font=("", 11, "bold")).pack(side="left", padx=14, pady=(8, 4))
+        tk.Label(log_head, text="运行日志", bg=C_CARD, fg=C_TEXT,
+                 font=(FONT, 11, "bold")).pack(side="left", padx=16, pady=(10, 4))
         tk.Label(log_head, text="出错时先看这里，或点“查看运行日志”打开 run.log",
-                 bg=C_CARD, fg=C_MUTED, font=("", 9)).pack(side="left",
-                                                           pady=(8, 4))
+                 bg=C_CARD, fg=C_MUTED, font=(FONT, 9)).pack(side="left",
+                                                             pady=(10, 4))
         self.log_text = tk.Text(log_card, height=7, state="disabled",
                                 font=("Consolas", 10), bg=C_LOG_BG,
                                 fg=C_LOG_FG, relief="flat",
                                 insertbackground="white")
-        self.log_text.pack(fill="x", padx=10, pady=(0, 10))
+        self.log_text.pack(fill="x", padx=12, pady=(0, 12))
 
         # ===== 底栏 =====
         tk.Label(self, text="数据仅在本地运行，不上传  ·  4 个手工模板（股份支付、递延所得税资产/负债、所得税费用）暂不支持自动填写",
-                 bg=C_BG, fg=C_MUTED, font=("", 9)).pack(fill="x", padx=16,
-                                                         pady=(0, 8))
+                 bg=C_BG, fg=C_MUTED, font=(FONT, 9)).pack(fill="x", padx=20,
+                                                           pady=(0, 10))
         self._update_mode_buttons()
+
+    def _ghost_button(self, parent, text, command):
+        """次要按钮：白底 + 1px 灰边（Fluent 次要按钮样式）。"""
+        return tk.Button(parent, text=text, command=command,
+                         bg="white", fg=C_TEXT, font=(FONT, 10),
+                         relief="flat", padx=12, pady=5,
+                         highlightbackground="#c7c7c7", highlightthickness=1,
+                         activebackground=C_HOVER)
 
     # ---------------- 滚轮（核心修复） ----------------
     def _on_wheel(self, event):
@@ -574,6 +601,38 @@ class App(tk.Tk):
             self._check_canvas.yview_scroll(delta, "units")
         return "break"
 
+    # ---------------- 响应式网格：宽 3 列 / 中 2 列 / 窄 1 列 ----------------
+    def _calc_grid_cols(self):
+        """按清单实际宽度算列数（卡片最小宽约 300px）。"""
+        try:
+            w = self._check_canvas.winfo_width()
+        except (tk.TclError, AttributeError):
+            w = 0
+        if w < 50:  # 刚启动、宽度还没量出来：按默认窗口宽估算
+            w = 1080
+        if w >= 920:
+            return 3
+        if w >= 560:
+            return 2
+        return 1
+
+    def _on_canvas_resize(self, event):
+        self._check_canvas.itemconfig(self._check_win, width=event.width)
+        # 窗口拉宽/拉窄可能改变列数：防抖 200ms 后重排（不丢勾选、不跳滚动）
+        if self._relayout_after is not None:
+            try:
+                self.after_cancel(self._relayout_after)
+            except tk.TclError:
+                pass
+        self._relayout_after = self.after(
+            200, self._maybe_relayout_grid)
+
+    def _maybe_relayout_grid(self):
+        self._relayout_after = None
+        cols = self._calc_grid_cols()
+        if cols != self._grid_cols_cached:
+            self._rebuild_checklist(preserve_scroll=True)
+
     def _set_mode(self, mode):
         self.mode.set(mode)
         self._on_mode()
@@ -581,7 +640,7 @@ class App(tk.Tk):
 
     def _update_mode_buttons(self):
         active = {"bg": C_ACCENT, "fg": "white"}
-        inactive = {"bg": "#e8edf3", "fg": "#334155"}
+        inactive = {"bg": "#ececec", "fg": "#333333"}
         if self.mode.get() == "batch":
             self._mode_batch_btn.configure(**active)
             self._mode_single_btn.configure(**inactive)
@@ -634,7 +693,7 @@ class App(tk.Tk):
             "collapsed": [c for c in CYCLE_ORDER if self.collapsed.get(c)],
         })
 
-    # ---------------- 勾选清单（分组可收缩） ----------------
+    # ---------------- 勾选清单：分组可收缩 + 响应式卡片网格 ----------------
     def _save_collapsed_state(self):
         """折叠状态单独记入 settings.json（不依赖点开始填写才保存）。"""
         data = load_settings()
@@ -666,7 +725,12 @@ class App(tk.Tk):
             yview = 0.0
         for w in self.check_frame.winfo_children():
             w.destroy()
+        cols = self._calc_grid_cols()
+        self._grid_cols_cached = cols
+        for i in range(cols):
+            self.check_frame.grid_columnconfigure(i, weight=1, uniform="col")
         keyword = self.search_var.get().strip().lower()
+        grid_row = 0
         for cycle in CYCLE_ORDER:
             items = [t for t in self.templates if t["cycle"] == cycle]
             if keyword:
@@ -679,19 +743,21 @@ class App(tk.Tk):
             is_collapsed = bool(self.collapsed.get(cycle)) and not keyword
             arrow = "▸" if is_collapsed else "▾"
             head = tk.Frame(self.check_frame, bg=C_CARD)
-            head.pack(fill="x", padx=4, pady=(8, 2))
+            head.grid(row=grid_row, column=0, columnspan=cols,
+                      sticky="ew", padx=4, pady=(10, 4))
+            grid_row += 1
             tk.Frame(head, bg=C_ACCENT, width=4).pack(side="left",
                                                       fill="y", padx=(6, 0))
             arrow_lbl = tk.Label(head, text=arrow, bg=C_CARD, fg=C_ACCENT,
-                                 font=("", 11, "bold"), width=2)
+                                 font=(FONT, 11, "bold"), width=2)
             arrow_lbl.pack(side="left")
             n_sel = sum(1 for t in items if t["var"].get())
             n_tot = sum(1 for t in items if not t["manual"])
-            name_lbl = tk.Label(head, text=f"{cycle}", bg=C_CARD, fg=C_NAVY,
-                                font=("", 11, "bold"))
+            name_lbl = tk.Label(head, text=cycle, bg=C_CARD, fg=C_TEXT,
+                                font=(FONT, 11, "bold"))
             name_lbl.pack(side="left", padx=(2, 4))
             count_lbl = tk.Label(head, text=f"已选 {n_sel}/{n_tot}", bg=C_CARD,
-                                 fg=C_MUTED, font=("", 9))
+                                 fg=C_MUTED, font=(FONT, 9))
             count_lbl.pack(side="left")
             ttk.Button(head, text="全选本组", style="Link.TButton",
                        command=lambda c=cycle: self._select_group(c, True)).pack(
@@ -709,15 +775,16 @@ class App(tk.Tk):
                 # 收起：只隐藏本组行，勾选状态存在 templates 的 BooleanVar 里，
                 # 不会被销毁/重建影响。
                 continue
-            for t in items:
+            # 卡片按行优先排进网格：宽屏 3 列，省掉 2/3 的纵向空间。
+            for idx, t in enumerate(items):
                 label = t["display"]
                 if label.startswith(t["prefix"]):
                     label = label[len(t["prefix"]):].lstrip(" -_")
-                row = CheckRow(self.check_frame, t["prefix"], label,
-                               t["var"], t["manual"], self._update_count)
-                row.pack(fill="x", padx=4)
-                tk.Frame(self.check_frame, bg=C_ROW_LINE,
-                         height=1).pack(fill="x", padx=14)
+                card = CheckCard(self.check_frame, t["prefix"], label,
+                                 t["var"], t["manual"], self._update_count)
+                card.grid(row=grid_row + idx // cols, column=idx % cols,
+                          sticky="nsew", padx=4, pady=4)
+            grid_row += (len(items) + cols - 1) // cols
         self._update_count()
         # 重建后立即重算滚动区域，否则收起后画布还按旧高度滚动，
         # 会出现大片空白或滚不到底；再恢复滚动位置。
@@ -840,11 +907,14 @@ class App(tk.Tk):
         state = "disabled" if running else "normal"
         self.run_btn.configure(state=state)
         if running:
-            self.run_btn.configure(bg="#93c5fd")
+            self.run_btn.configure(bg="#7fb3e0")
         else:
             self.run_btn.configure(bg=C_ACCENT)
         for w in self._run_controls:
-            w.configure(state=state)
+            try:
+                w.configure(state=state)
+            except tk.TclError:
+                pass
 
     def _on_done(self, text):
         self._set_running(False)
