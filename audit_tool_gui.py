@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import tkinter as tk
+import traceback
 from tkinter import filedialog, messagebox, ttk
 
 if getattr(sys, "frozen", False):
@@ -29,6 +30,18 @@ else:
 # Frozen exe: user files (output) go next to the exe, not into _MEIPASS temp dir
 APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
            else BASE_DIR)
+
+LOG_PATH = os.path.join(APP_DIR, "run.log")
+
+
+def log_to_file(text):
+    """Append a line to run.log next to the exe (always works, even if
+    the GUI log area / messagebox is not visible)."""
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as f:
+            f.write(text.rstrip("\n") + "\n")
+    except OSError:
+        pass
 
 
 def templates_dir():
@@ -83,6 +96,7 @@ class QueueWriter:
     def write(self, text):
         for line in text.splitlines():
             if line.strip():
+                log_to_file(line)
                 self.q.put(("log", line))
 
     def flush(self):
@@ -214,6 +228,8 @@ class App(tk.Tk):
         self.run_btn.pack(side="left", padx=2)
         ttk.Button(run, text="打开输出文件夹",
                    command=self._open_out).pack(side="left", padx=2)
+        ttk.Button(run, text="查看运行日志",
+                   command=self._open_log).pack(side="left", padx=2)
         self.progress = ttk.Progressbar(run, mode="indeterminate", length=220)
         self.progress.pack(side="left", padx=8)
 
@@ -313,6 +329,18 @@ class App(tk.Tk):
         if path:
             self.out_var.set(path)
 
+    def _open_log(self):
+        log_to_file("（打开运行日志）")
+        if not os.path.isfile(LOG_PATH):
+            self._warn("提示", "还没有运行日志（run.log），先点“开始填写”。")
+            return
+        if sys.platform.startswith("win"):
+            os.startfile(LOG_PATH)  # noqa: S606
+        elif sys.platform == "darwin":
+            os.system(f'open "{LOG_PATH}"')  # noqa: S605
+        else:
+            os.system(f'xdg-open "{LOG_PATH}"')  # noqa: S605
+
     def _open_out(self):
         out = self.out_var.get().strip()
         if not os.path.isdir(out):
@@ -349,41 +377,73 @@ class App(tk.Tk):
         self.progress.stop()
         self.run_btn.configure(state="normal")
         self._append_log(text)
-        messagebox.showinfo("完成", text)
+        log_to_file(text)
+        self._bring_to_front()
+        messagebox.showinfo("完成", text, parent=self)
+
+    def _bring_to_front(self):
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(500, lambda: self.attributes("-topmost", False))
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def _warn(self, title, text):
+        """Validation error: visible in the log area + run.log, not only
+        in a messagebox (a messagebox can hide behind the main window in
+        the --windowed exe, which looked like 'no response')."""
+        self._append_log(f"【{title}】{text}")
+        log_to_file(f"【{title}】{text}")
+        self._bring_to_front()
+        messagebox.showwarning(title, text, parent=self)
 
     def _run(self):
         if self.running:
             return
         selected = [t["prefix"] for t in self.templates if t["var"].get()]
         if not selected:
-            messagebox.showwarning("提示", "请至少勾选一个底稿。")
+            self._warn("提示", "请至少勾选一个底稿。")
             return
         cutoff = self.cutoff_var.get().strip()
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff):
-            messagebox.showwarning("提示", "截止日格式应为 YYYY-MM-DD，如 2026-12-31。")
+            self._warn("提示", "截止日格式应为 YYYY-MM-DD，如 2026-12-31。")
             return
-        templates_dir = templates_dir()
-        if not os.path.isdir(templates_dir):
-            messagebox.showerror("错误", "找不到 templates 模板目录，请确认程序文件夹完整。")
+        tpl_dir = templates_dir()
+        log_to_file(f"开始填写：模板目录 {tpl_dir} "
+                    f"({'存在' if os.path.isdir(tpl_dir) else '不存在'})")
+        if not os.path.isdir(tpl_dir):
+            searched = "\n".join(
+                "- " + d for d in [os.path.join(BASE_DIR, "templates"),
+                                   os.path.join(os.path.dirname(sys.executable),
+                                                "templates") if getattr(
+                                                    sys, "frozen", False) else "",
+                                   os.path.join(os.getcwd(), "templates")]
+                if d)
+            self._warn("错误",
+                       "找不到 templates 模板目录，请确认 exe 和 templates 文件夹"
+                       "在同一目录下。\n已查找：\n" + searched)
             return
         out_dir = self.out_var.get().strip() or os.path.join(APP_DIR, "output")
         only = ",".join(selected)
         if self.mode.get() == "batch":
             batch_dir = self.batch_var.get().strip()
             if not batch_dir or not os.path.isdir(batch_dir):
-                messagebox.showwarning("提示", "请选择批量文件夹。")
+                self._warn("提示", "请选择批量文件夹。")
                 return
-            job = ("batch", batch_dir, templates_dir, out_dir, cutoff, only)
+            job = ("batch", batch_dir, tpl_dir, out_dir, cutoff, only)
         else:
             balance = self.balance_var.get().strip()
             if not balance or not os.path.isfile(balance):
-                messagebox.showwarning("提示", "请选择科目余额表文件。")
+                self._warn("提示", "请选择科目余额表文件（点“选择…”按钮选文件）。")
                 return
             journal = self.journal_var.get().strip() or None
             if journal and not os.path.isfile(journal):
-                messagebox.showwarning("提示", "序时账文件不存在，请重新选择。")
+                self._warn("提示", "序时账文件不存在，请重新选择。")
                 return
-            job = ("single", balance, journal, templates_dir, out_dir,
+            job = ("single", balance, journal, tpl_dir, out_dir,
                    cutoff, self.company_var.get().strip() or "（示例）", only)
         self.running = True
         self.run_btn.configure(state="disabled")
@@ -392,6 +452,13 @@ class App(tk.Tk):
         threading.Thread(target=self._worker, args=(job,), daemon=True).start()
 
     def _worker(self, job):
+        log_to_file("工作线程已启动")
+        if job[0] == "batch":
+            log_to_file(f"正在读取批量文件夹：{job[1]}")
+        else:
+            log_to_file(f"正在读取余额表：{job[1]}")
+            if job[2]:
+                log_to_file(f"正在读取序时账：{job[2]}")
         writer = QueueWriter(self.log_q)
         old_stdout = sys.stdout
         sys.stdout = writer
@@ -420,10 +487,16 @@ class App(tk.Tk):
                     msg += " 跳过原因见汇总文件。"
             self.log_q.put(("done", msg))
         except Exception as e:  # noqa: BLE001
-            self.log_q.put(("done", f"运行出错：{e}"))
+            tb = traceback.format_exc()
+            log_to_file("运行出错（完整堆栈）：\n" + tb)
+            self.log_q.put(("done", f"运行出错：{e}\n详情见 run.log"))
         finally:
             sys.stdout = old_stdout
 
 
 if __name__ == "__main__":
+    log_to_file("=" * 60)
+    log_to_file("审计底稿自动填写工具启动")
+    log_to_file(f"模板目录：{templates_dir()} "
+                f"({'存在' if os.path.isdir(templates_dir()) else '不存在'})")
     App().mainloop()
