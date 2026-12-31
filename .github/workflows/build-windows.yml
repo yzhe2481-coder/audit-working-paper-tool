@@ -1,0 +1,23 @@
+name: Build Windows exe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller openpyxl
+      - run: pyinstaller --onefile --windowed --name "审计底稿工具" audit_tool_gui.py
+      - name: Publish exe as release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Windows exe build ${{ github.run_number }}
+          files: dist/审计底稿工具.exe
