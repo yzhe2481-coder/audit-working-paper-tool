@@ -137,7 +137,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("审计底稿自动填写工具")
-        self.geometry("920x780")
+        self.geometry("940x800")
+        self._setup_style()
         self.log_q = queue.Queue()
         self.running = False
         self.templates = []  # (prefix, display, cycle, manual, var)
@@ -146,6 +147,42 @@ class App(tk.Tk):
         self._build_ui()
         self._apply_settings()
         self.after(100, self._poll_log)
+
+    def _setup_style(self):
+        """清爽配色：浅灰底 + 蓝色主按钮，分组标题加粗着色。"""
+        self.configure(background="#f2f4f7")
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TFrame", background="#f2f4f7")
+        style.configure("Card.TFrame", background="#ffffff")
+        style.configure("TLabelframe", background="#f2f4f7",
+                        borderwidth=1, relief="solid")
+        style.configure("TLabelframe.Label", background="#f2f4f7",
+                        foreground="#1e3a5f", font=("", 10, "bold"))
+        style.configure("TLabel", background="#f2f4f7",
+                        font=("", 10))
+        style.configure("TButton", padding=(10, 5), font=("", 10))
+        style.configure("Accent.TButton", background="#2563eb",
+                        foreground="white", font=("", 10, "bold"))
+        style.map("Accent.TButton",
+                  background=[("active", "#1d4ed8"), ("disabled", "#93c5fd")],
+                  foreground=[("disabled", "#e0e7ff")])
+        style.configure("TCheckbutton", background="#ffffff",
+                        font=("", 10))
+        style.configure("TRadiobutton", background="#f2f4f7",
+                        font=("", 10))
+        style.configure("TEntry", padding=4, font=("", 10))
+        style.configure("Horizontal.TProgressbar", background="#2563eb",
+                        troughcolor="#e2e8f0")
+        style.configure("Group.TLabel", background="#ffffff",
+                        foreground="#1e3a5f", font=("", 10, "bold"))
+        style.configure("Title.TLabel", background="#f2f4f7",
+                        foreground="#1e3a5f", font=("", 15, "bold"))
+        style.configure("SubTitle.TLabel", background="#f2f4f7",
+                        foreground="#64748b", font=("", 9))
 
     # ---------------- 模板清单 ----------------
     def _build_templates(self):
@@ -164,6 +201,14 @@ class App(tk.Tk):
     def _build_ui(self):
         pad = {"padx": 6, "pady": 3}
         self._run_controls = []  # 运行期间禁用的控件，跑完恢复
+
+        header = ttk.Frame(self)
+        header.pack(fill="x", padx=10, pady=(8, 0))
+        ttk.Label(header, text="审计底稿自动填写工具",
+                  style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="金蝶序时账 + 科目余额表  →  初步审计底稿",
+                  style="SubTitle.TLabel").pack(side="left", padx=(12, 0),
+                                                pady=(6, 0))
 
         top = ttk.LabelFrame(self, text="输入文件")
         top.pack(fill="x", **pad)
@@ -253,9 +298,10 @@ class App(tk.Tk):
         ttk.Label(toolbar, textvariable=self.count_var).pack(side="right")
         self._update_count()
 
-        canvas = tk.Canvas(sel)
+        canvas = tk.Canvas(sel, background="#ffffff",
+                           highlightthickness=0)
         scrollbar = ttk.Scrollbar(sel, orient="vertical", command=canvas.yview)
-        self.check_frame = ttk.Frame(canvas)
+        self.check_frame = ttk.Frame(canvas, style="Card.TFrame")
         self.check_frame.bind(
             "<Configure>",
             lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -273,7 +319,8 @@ class App(tk.Tk):
         # ---- 运行 ----
         run = ttk.Frame(self)
         run.pack(fill="x", **pad)
-        self.run_btn = ttk.Button(run, text="开始填写", command=self._run)
+        self.run_btn = ttk.Button(run, text="▶  开始填写", command=self._run,
+                                  style="Accent.TButton")
         self.run_btn.pack(side="left", padx=2)
         ttk.Button(run, text="打开输出文件夹",
                    command=self._open_out).pack(side="left", padx=2)
@@ -283,11 +330,14 @@ class App(tk.Tk):
                                         maximum=100)
         self.progress.pack(side="left", padx=8)
         self.status_var = tk.StringVar(value="就绪")
-        ttk.Label(run, textvariable=self.status_var).pack(side="left", padx=4)
+        ttk.Label(run, textvariable=self.status_var,
+                  foreground="#1e3a5f").pack(side="left", padx=4)
 
         logf = ttk.LabelFrame(self, text="运行日志")
         logf.pack(fill="both", expand=True, **pad)
-        self.log_text = tk.Text(logf, height=12, state="disabled")
+        self.log_text = tk.Text(logf, height=12, state="disabled",
+                                font=("Consolas", 10),
+                                background="#f8fafc", relief="flat")
         self.log_text.pack(fill="both", expand=True, padx=4, pady=4)
 
     def _apply_settings(self):
@@ -340,9 +390,9 @@ class App(tk.Tk):
                          or keyword in t["prefix"].lower()]
             if not items:
                 continue
-            head = ttk.Frame(self.check_frame)
+            head = ttk.Frame(self.check_frame, style="Card.TFrame")
             head.pack(fill="x", padx=4, pady=(6, 0))
-            ttk.Label(head, text=f"【{cycle}】", font=("", 10, "bold")).pack(
+            ttk.Label(head, text=f"【{cycle}】", style="Group.TLabel").pack(
                 side="left")
             ttk.Button(head, text="全选本组",
                        command=lambda c=cycle: self._select_group(c, True)).pack(

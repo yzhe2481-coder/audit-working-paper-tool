@@ -736,10 +736,10 @@ def detect_layout(ws):
                 cols.setdefault("open", col)
             # 增/减独立判断: "本期已交数（借方发生额）"含借方字样但属减少列
             if any(k in t for k in ("本期已交", "本期减少", "其他减少",
-                                    "本期转入", "本期转出")):
+                                    "本期转入", "本期转出", "本期已付")):
                 cols.setdefault("dec", col)
             elif "本期应交" in t or "本期增加" in t or "本期新增" in t \
-                    or "借方发生额" in t:
+                    or "借方发生额" in t or "本期应付" in t:
                 if "inc" not in cols:
                     cols["inc"] = col
                     if "借方发生额" in t:
@@ -1279,8 +1279,9 @@ CONFIG = [
          note="衍生金融负债无统一科目代码，2208为预置候选，请按本单位科目表核对（或改3101贷方）"),
     dict(prefix="CZ4", codes=["2251"], dir="credit", type="fixed",
          source="sub", sheet="明细表"),
-    dict(prefix="CZ5", codes=["2245", "2231", "2232"], dir="credit",
-         type="free", source="sub", sheet="明细表"),
+    dict(prefix="CZ5", codes=["2245"], dir="credit",
+         type="free", source="sub", sheet="明细表",
+         note="应付利息2231/应付股利2232改由ZJ3专用明细表填，此处不再重复"),
     dict(prefix="CZ6", codes=["2501"], dir="credit", type="free",
          source="sub", sheet="长期借款明细表(人民币)",
          note="贷款银行/合同/利率/期限手工"),
@@ -1392,9 +1393,19 @@ CONFIG = [
     dict(prefix="ZJ1", codes=["1001", "1002", "1012"], dir="debit",
          type="pilot"),
     dict(prefix="ZJ2", codes=["1221"], dir="debit", type="free",
-         source="aux:客户", sheet="其他应收款明细表"),
+         source="aux:客户", sheet="其他应收款明细表",
+         extra_codes=["1131", "1132"],
+         extra_sheets=[("应收股利明细表", "1131"),
+                       ("应收利息明细表", "1132")],
+         note="应收股利1131/应收利息1132填专用明细表（审定表对应行拉数），"
+              "不混入其他应收款明细表"),
     dict(prefix="ZJ3", codes=["2241"], dir="credit", type="free",
-         source="aux:供应商", sheet="其他应付款明细表"),
+         source="aux:供应商", sheet="其他应付款明细表",
+         extra_codes=["2231", "2232"],
+         extra_sheets=[("应付利息明细表", "2231"),
+                       ("应付股利明细表", "2232")],
+         note="应付利息2231/应付股利2232填专用明细表（审定表对应行拉数），"
+              "不混入其他应付款明细表；原在CZ5混填，已移出"),
     dict(prefix="ZJ4", codes=["6602"], dir="debit", type="special",
          source="sub", sheet="管理费用明细表"),
     dict(prefix="ZJ5", codes=["6117"], dir="credit", type="special",
@@ -3174,6 +3185,60 @@ def _fill_sampling_cutoff_checklists(wb, balance, journal, cfg, cutoff):
     return out
 
 
+# 股利/利息专用明细表（ZJ2/ZJ3）：科目代码按本单位科目表——
+# 1131应收股利、1132应收利息、2231应付利息、2232应付股利。
+# 主明细表只填 1221/2241，股利利息填各自专用子表，审定表对应行
+# 直接拉子表合计；两边科目不重叠，不会重复计数。
+def _fill_div_int_sheets(wb, balance, cfg):
+    """填 ZJ2/ZJ3 的股利利息专用明细表。返回 {表名: 行数}。"""
+    out = {}
+    labels = (["客户", "往来单位", "供应商"] if cfg["dir"] == "debit"
+              else ["供应商", "往来单位", "客户"])
+    for sheet_name, code in cfg.get("extra_sheets", []):
+        if sheet_name not in wb.sheetnames:
+            out[sheet_name] = "模板无此表"
+            continue
+        if not balance.has_data([code]):
+            continue
+        rows = balance.aggregate_aux([code], labels)
+        if not rows:
+            # 只有一级总额、无往来单位维度时填总额一行
+            name = next((n for n, c in balance.top_names.items()
+                         if c == code), code)
+            rows = [(name, balance.top_amounts([code]))]
+        ws = wb[sheet_name]
+        layout = detect_layout(ws)
+        if layout is None:
+            out[sheet_name] = "布局未识别，未填"
+            continue
+        res = fill_free_detail(wb, ws, layout, rows, cfg["dir"])
+        _repair_detail_total(ws, layout, res["total_row"], res["rows"])
+        if sheet_name == "应收股利明细表":
+            # 模板缺陷：期末审定数列 O 误写 =SUM(K:N)，把期末账面余额
+            # 与期末未审数重复相加（审定表核对列差 -14000 的原因）；
+            # 改为 =期末未审数+审计调整，与应收利息明细表 P 列一致
+            from openpyxl.utils import get_column_letter
+            o_col = None
+            for hr in (layout["header_row"], layout["header_row"] + 1):
+                for col in range(1, (ws.max_column or 20) + 1):
+                    v = ws.cell(row=hr, column=col).value
+                    if isinstance(v, str) and "期末审定数" in v:
+                        o_col = col
+                if o_col:
+                    break
+            if o_col:
+                m_col = o_col - 2  # 期末未审数列
+                n_col = o_col - 1  # 审计调整列
+                ml = get_column_letter(m_col)
+                nl = get_column_letter(n_col)
+                for r in range(layout["data_start"], res["total_row"]):
+                    cell = ws.cell(row=r, column=o_col)
+                    if _is_formula(cell) and "SUM(" in cell.value:
+                        cell.value = f"={ml}{r}+{nl}{r}"
+        out[sheet_name] = res["rows"]
+    return out
+
+
 def fill_generic(balance, cfg, template, out_path, company, cutoff, journal=None):
     wb = load_workbook(template)
     set_header(wb, company, cutoff)
@@ -3313,6 +3378,9 @@ def fill_generic(balance, cfg, template, out_path, company, cutoff, journal=None
                 audit.cell(row=r, column=6).value = (
                     f"=SUMIF('{ws.title}'!$D${d_start}:$D${d_end},$A{r},"
                     f"'{ws.title}'!$I${d_start}:$I${d_end})")
+    if cfg["prefix"] in ("ZJ2", "ZJ3"):
+        # 股利/利息专用明细表（审定表对应行拉子表合计）
+        result.update(_fill_div_int_sheets(wb, balance, cfg))
     _fix_audit_sheet(wb, cfg)
     result.update(fill_disclosure(wb, balance, cfg))
     result.update(fill_monthly_analysis(wb, journal, balance, cfg))
@@ -3993,7 +4061,7 @@ def _balance_sources(balance, cfg):
     """余额表名称 -> 定向金额 dict（值）。"""
     out = {}
     pnl = cfg["type"].startswith("pnl") or cfg["prefix"] in ("SX11", "SC2", "CZ20", "ZJ4", "ZJ5", "ZJ6", "ZJ7")
-    for code in cfg["codes"]:
+    for code in cfg["codes"] + cfg.get("extra_codes", []):
         for n, c in balance.top_names.items():
             if c == code and code in balance.top:
                 out[_norm_name(n)] = _directed(balance.top[code],
@@ -4005,7 +4073,8 @@ def _balance_sources(balance, cfg):
     except Exception:
         pass
     if cfg["codes"]:
-        total = _directed(balance.top_amounts(cfg["codes"]), cfg["dir"], pnl)
+        total = _directed(balance.top_amounts(
+            cfg["codes"] + cfg.get("extra_codes", [])), cfg["dir"], pnl)
         out.setdefault("合计", total)
         out.setdefault("总计", total)
     return out
@@ -4614,7 +4683,7 @@ def run_company(balance_path, journal_path, templates_dir, out_dir,
         if cfg["type"] == "skip":
             summary["skipped"][prefix] = cfg.get("note", "手工")
             continue
-        if not balance.has_data(cfg["codes"]):
+        if not balance.has_data(cfg["codes"] + cfg.get("extra_codes", [])):
             summary["skipped"][prefix] = "余额表无此科目数据"
             continue
         if cfg.get("name_filter") and not _rows_for(balance, cfg):
@@ -4622,7 +4691,7 @@ def run_company(balance_path, journal_path, templates_dir, out_dir,
                 "明细名称未匹配" + "/".join(cfg["name_filter"])
                 + "，为避免重复填写已跳过（见CONFIG note）")
             continue
-        out_path = out_dir / f"{template.stem}（初步底稿）.xlsx"
+        out_path = out_dir / f"{template.stem}.xlsx"
         if out_path.exists():
             try:
                 with open(out_path, "ab"):
@@ -4630,7 +4699,7 @@ def run_company(balance_path, journal_path, templates_dir, out_dir,
             except OSError:
                 import time
                 out_path = out_dir / (
-                    f"{template.stem}（初步底稿）-"
+                    f"{template.stem}-"
                     f"{time.strftime('%H%M%S')}.xlsx")
         try:
             if cfg["type"] == "pilot":
