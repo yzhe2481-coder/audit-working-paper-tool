@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""审计底稿自动填写工具 - 图形界面（Windows）
+双击 audit_gui.bat 启动。依赖: Python 3 + openpyxl（启动器会自动安装）。
+数据只在本地运行，不上传。
+
+用法:
+  1. 选科目余额表（必填）、序时账（可选，用于账龄/月度分析/抽样/截止测试）。
+     或选"批量文件夹"模式：文件夹下每家公司一个子文件夹。
+  2. 填被审计单位、会计报表截止日。
+  3. 在下方勾选要出的底稿（按循环分组，可全选/全不选/搜索过滤）。
+  4. 点"开始填写"，跑完点"打开输出文件夹"查看。
+"""
+import os
+import queue
+import re
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+if getattr(sys, "frozen", False):
+    # PyInstaller --onefile: bundled data lives in the temp _MEIPASS dir
+    BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+# Frozen exe: user files (output) go next to the exe, not into _MEIPASS temp dir
+APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+           else BASE_DIR)
+
+
+def templates_dir():
+    """Find templates/: bundled (_MEIPASS), next to the exe, or next to source."""
+    cands = [os.path.join(BASE_DIR, "templates")]
+    if getattr(sys, "frozen", False):
+        cands.append(os.path.join(os.path.dirname(sys.executable), "templates"))
+    cands.append(os.path.join(os.getcwd(), "templates"))
+    for d in cands:
+        if os.path.isdir(d):
+            return d
+    return cands[0]
+sys.path.insert(0, BASE_DIR)
+
+import audit_pilot_fill as engine  # noqa: E402
+
+# 循环分组: 前缀首字母 -> 组名
+CYCLES = [
+    ("CG", "采购与付款"),
+    ("GX", "工薪与人事"),
+    ("SC", "生产与仓储"),
+    ("SX", "销售与收款"),
+    ("CZ", "筹资与投资"),
+    ("TZ", "筹资与投资"),
+    ("GZ", "固定资产及其他长期资产"),
+    ("ZJ", "货币资金"),
+]
+CYCLE_ORDER = ["采购与付款", "工薪与人事", "生产与仓储", "销售与收款",
+               "筹资与投资", "固定资产及其他长期资产", "货币资金"]
+CYCLE_OF = {p: name for p, name in CYCLES}
+MANUAL_NOTE = "（手工模板，暂不支持自动填写）"
+
+
+def cycle_of(prefix):
+    m = re.match(r"[A-Z]+", prefix)
+    return CYCLE_OF.get(m.group(0), "其他") if m else "其他"
+
+
+def template_display_name(prefix):
+    path = engine.find_template_file(templates_dir(), prefix)
+    if path:
+        return os.path.splitext(os.path.basename(path))[0]
+    return prefix
+
+
+class QueueWriter:
+    """把引擎的 print 输出转到 GUI 日志队列。"""
+
+    def __init__(self, q):
+        self.q = q
+
+    def write(self, text):
+        for line in text.splitlines():
+            if line.strip():
+                self.q.put(("log", line))
+
+    def flush(self):
+        pass
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("审计底稿自动填写工具")
+        self.geometry("860x720")
+        self.log_q = queue.Queue()
+        self.running = False
+        self.templates = []  # (prefix, display, cycle, manual, var)
+        self._build_templates()
+        self._build_ui()
+        self.after(100, self._poll_log)
+
+    # ---------------- 模板清单 ----------------
+    def _build_templates(self):
+        for cfg in engine.CONFIG:
+            prefix = cfg["prefix"]
+            manual = cfg.get("type") == "skip"
+            self.templates.append({
+                "prefix": prefix,
+                "display": template_display_name(prefix),
+                "cycle": cycle_of(prefix),
+                "manual": manual,
+                "var": tk.BooleanVar(value=not manual),
+            })
+
+    # ---------------- 界面 ----------------
+    def _build_ui(self):
+        pad = {"padx": 6, "pady": 3}
+
+        top = ttk.LabelFrame(self, text="输入文件")
+        top.pack(fill="x", **pad)
+
+        self.mode = tk.StringVar(value="single")
+        ttk.Radiobutton(top, text="单家公司", variable=self.mode, value="single",
+                        command=self._on_mode).grid(row=0, column=0, sticky="w", **pad)
+        ttk.Radiobutton(top, text="多公司批量文件夹", variable=self.mode,
+                        value="batch", command=self._on_mode).grid(
+            row=0, column=1, sticky="w", **pad)
+
+        self.balance_var = tk.StringVar()
+        self.journal_var = tk.StringVar()
+        self.batch_var = tk.StringVar()
+        self.company_var = tk.StringVar(value="示例公司")
+        self.cutoff_var = tk.StringVar(value="2026-12-31")
+        self.out_var = tk.StringVar(value=os.path.join(APP_DIR, "output"))
+
+        self.single_frame = ttk.Frame(top)
+        self.single_frame.grid(row=1, column=0, columnspan=4, sticky="ew")
+        ttk.Label(self.single_frame, text="科目余额表：").grid(
+            row=0, column=0, sticky="w", **pad)
+        ttk.Entry(self.single_frame, textvariable=self.balance_var,
+                  width=60).grid(row=0, column=1, **pad)
+        ttk.Button(self.single_frame, text="选择…",
+                   command=self._pick_balance).grid(row=0, column=2, **pad)
+        ttk.Label(self.single_frame, text="序时账（可选）：").grid(
+            row=1, column=0, sticky="w", **pad)
+        ttk.Entry(self.single_frame, textvariable=self.journal_var,
+                  width=60).grid(row=1, column=1, **pad)
+        ttk.Button(self.single_frame, text="选择…",
+                   command=self._pick_journal).grid(row=1, column=2, **pad)
+
+        self.batch_frame = ttk.Frame(top)
+        self.batch_frame.grid(row=1, column=0, columnspan=4, sticky="ew")
+        ttk.Label(self.batch_frame, text="批量文件夹：").grid(
+            row=0, column=0, sticky="w", **pad)
+        ttk.Entry(self.batch_frame, textvariable=self.batch_var,
+                  width=60).grid(row=0, column=1, **pad)
+        ttk.Button(self.batch_frame, text="选择…",
+                   command=self._pick_batch).grid(row=0, column=2, **pad)
+        ttk.Label(self.batch_frame, text="每家一个子文件夹，内放余额表+序时账；"
+                    "文件夹名可带 _YYYY-MM-DD 作截止日。").grid(
+            row=1, column=0, columnspan=3, sticky="w", **pad)
+        self.batch_frame.grid_remove()
+
+        info = ttk.Frame(top)
+        info.grid(row=2, column=0, columnspan=4, sticky="ew")
+        ttk.Label(info, text="被审计单位：").grid(row=0, column=0, sticky="w", **pad)
+        ttk.Entry(info, textvariable=self.company_var, width=28).grid(
+            row=0, column=1, **pad)
+        ttk.Label(info, text="截止日：").grid(row=0, column=2, sticky="w", **pad)
+        ttk.Entry(info, textvariable=self.cutoff_var, width=14).grid(
+            row=0, column=3, **pad)
+        ttk.Label(info, text="输出目录：").grid(row=1, column=0, sticky="w", **pad)
+        ttk.Entry(info, textvariable=self.out_var, width=60).grid(
+            row=1, column=1, columnspan=2, **pad)
+        ttk.Button(info, text="选择…", command=self._pick_out).grid(
+            row=1, column=3, **pad)
+
+        # ---- 底稿勾选 ----
+        sel = ttk.LabelFrame(self, text="选择要出的底稿")
+        sel.pack(fill="both", expand=True, **pad)
+        toolbar = ttk.Frame(sel)
+        toolbar.pack(fill="x", **pad)
+        ttk.Button(toolbar, text="全选", command=self._select_all).pack(
+            side="left", padx=2)
+        ttk.Button(toolbar, text="全不选", command=self._select_none).pack(
+            side="left", padx=2)
+        ttk.Label(toolbar, text="搜索：").pack(side="left", padx=(10, 2))
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *a: self._rebuild_checklist())
+        ttk.Entry(toolbar, textvariable=self.search_var, width=22).pack(
+            side="left")
+        self.count_var = tk.StringVar()
+        ttk.Label(toolbar, textvariable=self.count_var).pack(side="right")
+        self._update_count()
+
+        canvas = tk.Canvas(sel)
+        scrollbar = ttk.Scrollbar(sel, orient="vertical", command=canvas.yview)
+        self.check_frame = ttk.Frame(canvas)
+        self.check_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=self.check_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self._rebuild_checklist()
+
+        # ---- 运行 ----
+        run = ttk.Frame(self)
+        run.pack(fill="x", **pad)
+        self.run_btn = ttk.Button(run, text="开始填写", command=self._run)
+        self.run_btn.pack(side="left", padx=2)
+        ttk.Button(run, text="打开输出文件夹",
+                   command=self._open_out).pack(side="left", padx=2)
+        self.progress = ttk.Progressbar(run, mode="indeterminate", length=220)
+        self.progress.pack(side="left", padx=8)
+
+        logf = ttk.LabelFrame(self, text="运行日志")
+        logf.pack(fill="both", expand=True, **pad)
+        self.log_text = tk.Text(logf, height=10, state="disabled")
+        self.log_text.pack(fill="both", expand=True, padx=4, pady=4)
+
+    # ---------------- 勾选清单 ----------------
+    def _rebuild_checklist(self):
+        for w in self.check_frame.winfo_children():
+            w.destroy()
+        keyword = self.search_var.get().strip().lower()
+        shown = 0
+        for cycle in CYCLE_ORDER:
+            items = [t for t in self.templates if t["cycle"] == cycle]
+            if keyword:
+                items = [t for t in items
+                         if keyword in t["display"].lower()
+                         or keyword in t["prefix"].lower()]
+            if not items:
+                continue
+            head = ttk.Frame(self.check_frame)
+            head.pack(fill="x", padx=4, pady=(6, 0))
+            ttk.Label(head, text=f"【{cycle}】", font=("", 10, "bold")).pack(
+                side="left")
+            ttk.Button(head, text="全选本组",
+                       command=lambda c=cycle: self._select_group(c, True)).pack(
+                side="left", padx=4)
+            ttk.Button(head, text="全不选本组",
+                       command=lambda c=cycle: self._select_group(c, False)).pack(
+                side="left")
+            for t in items:
+                label = f"{t['prefix']} {t['display'][len(t['prefix']):]}" \
+                    if t["display"].startswith(t["prefix"]) else \
+                    f"{t['prefix']} {t['display']}"
+                if t["manual"]:
+                    label += MANUAL_NOTE
+                cb = ttk.Checkbutton(self.check_frame, text=label,
+                                     variable=t["var"],
+                                     state="disabled" if t["manual"] else "normal",
+                                     command=self._update_count)
+                cb.pack(anchor="w", padx=18)
+                shown += 1
+        self._update_count()
+
+    def _update_count(self):
+        n = sum(1 for t in self.templates if t["var"].get())
+        total = sum(1 for t in self.templates if not t["manual"])
+        self.count_var.set(f"已选 {n} / {total}（手工模板 4 个不可选）")
+
+    def _select_all(self):
+        for t in self.templates:
+            if not t["manual"]:
+                t["var"].set(True)
+        self._update_count()
+
+    def _select_none(self):
+        for t in self.templates:
+            t["var"].set(False)
+        self._update_count()
+
+    def _select_group(self, cycle, value):
+        for t in self.templates:
+            if t["cycle"] == cycle and not t["manual"]:
+                t["var"].set(value)
+        self._update_count()
+
+    # ---------------- 文件选择 ----------------
+    def _on_mode(self):
+        if self.mode.get() == "batch":
+            self.single_frame.grid_remove()
+            self.batch_frame.grid()
+        else:
+            self.batch_frame.grid_remove()
+            self.single_frame.grid()
+
+    def _pick_balance(self):
+        path = filedialog.askopenfilename(
+            title="选择科目余额表", filetypes=[("Excel", "*.xlsx"), ("全部", "*.*")])
+        if path:
+            self.balance_var.set(path)
+
+    def _pick_journal(self):
+        path = filedialog.askopenfilename(
+            title="选择序时账", filetypes=[("Excel", "*.xlsx"), ("全部", "*.*")])
+        if path:
+            self.journal_var.set(path)
+
+    def _pick_batch(self):
+        path = filedialog.askdirectory(title="选择批量文件夹")
+        if path:
+            self.batch_var.set(path)
+
+    def _pick_out(self):
+        path = filedialog.askdirectory(title="选择输出目录")
+        if path:
+            self.out_var.set(path)
+
+    def _open_out(self):
+        out = self.out_var.get().strip()
+        if not os.path.isdir(out):
+            messagebox.showinfo("提示", "输出文件夹还不存在，先运行一次。")
+            return
+        if sys.platform.startswith("win"):
+            os.startfile(out)  # noqa: S606
+        elif sys.platform == "darwin":
+            os.system(f'open "{out}"')  # noqa: S605
+        else:
+            os.system(f'xdg-open "{out}"')  # noqa: S605
+
+    # ---------------- 运行 ----------------
+    def _append_log(self, text):
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text + "\n")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _poll_log(self):
+        try:
+            while True:
+                kind, text = self.log_q.get_nowait()
+                if kind == "log":
+                    self._append_log(text)
+                elif kind == "done":
+                    self._on_done(text)
+        except queue.Empty:
+            pass
+        self.after(100, self._poll_log)
+
+    def _on_done(self, text):
+        self.running = False
+        self.progress.stop()
+        self.run_btn.configure(state="normal")
+        self._append_log(text)
+        messagebox.showinfo("完成", text)
+
+    def _run(self):
+        if self.running:
+            return
+        selected = [t["prefix"] for t in self.templates if t["var"].get()]
+        if not selected:
+            messagebox.showwarning("提示", "请至少勾选一个底稿。")
+            return
+        cutoff = self.cutoff_var.get().strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff):
+            messagebox.showwarning("提示", "截止日格式应为 YYYY-MM-DD，如 2026-12-31。")
+            return
+        templates_dir = templates_dir()
+        if not os.path.isdir(templates_dir):
+            messagebox.showerror("错误", "找不到 templates 模板目录，请确认程序文件夹完整。")
+            return
+        out_dir = self.out_var.get().strip() or os.path.join(APP_DIR, "output")
+        only = ",".join(selected)
+        if self.mode.get() == "batch":
+            batch_dir = self.batch_var.get().strip()
+            if not batch_dir or not os.path.isdir(batch_dir):
+                messagebox.showwarning("提示", "请选择批量文件夹。")
+                return
+            job = ("batch", batch_dir, templates_dir, out_dir, cutoff, only)
+        else:
+            balance = self.balance_var.get().strip()
+            if not balance or not os.path.isfile(balance):
+                messagebox.showwarning("提示", "请选择科目余额表文件。")
+                return
+            journal = self.journal_var.get().strip() or None
+            if journal and not os.path.isfile(journal):
+                messagebox.showwarning("提示", "序时账文件不存在，请重新选择。")
+                return
+            job = ("single", balance, journal, templates_dir, out_dir,
+                   cutoff, self.company_var.get().strip() or "（示例）", only)
+        self.running = True
+        self.run_btn.configure(state="disabled")
+        self.progress.start(15)
+        self._append_log(f"开始填写，已选 {len(selected)} 个底稿…")
+        threading.Thread(target=self._worker, args=(job,), daemon=True).start()
+
+    def _worker(self, job):
+        writer = QueueWriter(self.log_q)
+        old_stdout = sys.stdout
+        sys.stdout = writer
+        try:
+            if job[0] == "batch":
+                _, batch_dir, templates_dir, out_dir, cutoff, only = job
+                agg = engine.run_batch(batch_dir, templates_dir, out_dir,
+                                       cutoff, only=only)
+                ok = len(agg["companies"])
+                failed = len(agg["failed"])
+                msg = (f"批量完成：{ok} 家成功，{failed} 家失败。"
+                       f"汇总见 output/填写汇总-全部公司.json")
+                if failed:
+                    msg += " 失败：" + "；".join(
+                        f"{k}：{v}" for k, v in agg["failed"].items())
+            else:
+                (_, balance, journal, templates_dir, out_dir,
+                 cutoff, company, only) = job
+                summary, _ = engine.run_company(
+                    balance, journal, templates_dir, out_dir, cutoff, company,
+                    only=only, progress=True)
+                msg = (f"完成：填好 {len(summary['filled'])} 个底稿，"
+                       f"跳过 {len(summary['skipped'])} 个。"
+                       f"汇总见 output/填写汇总.json")
+                if summary["skipped"]:
+                    msg += " 跳过原因见汇总文件。"
+            self.log_q.put(("done", msg))
+        except Exception as e:  # noqa: BLE001
+            self.log_q.put(("done", f"运行出错：{e}"))
+        finally:
+            sys.stdout = old_stdout
+
+
+if __name__ == "__main__":
+    App().mainloop()
