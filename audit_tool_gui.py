@@ -22,9 +22,11 @@
     唯一主色现代蓝 #2563eb、选中卡片浅蓝底 #e8effd + 蓝边。
   - 字号层级 20 标题 / 12 分组 / 11 正文 / 10 辅助，Segoe UI（Win11）
     / 系统默认字体回退。
-  - 底稿选择仍是响应式卡片网格：宽屏 3 列、中屏 2 列、窄屏 1 列，
-    整张卡可点，选中态整卡变浅蓝底 + 蓝边；分组可收缩，折叠状态
-    记入 settings.json；搜索时有匹配的分组自动展开。
+  - 底稿选择仍是响应式卡片网格：超宽屏 5 列、宽屏 4 列、常规 3 列、
+    中屏 2 列、窄屏 1 列，整张卡可点，选中态整卡变浅蓝底 + 蓝边；
+    分组可收缩，折叠状态记入 settings.json；搜索时有匹配的分组自动展开。
+    全屏/最大化时网格按新宽度重排（防抖 + 防重入，勾选与滚动位置保留），
+    清单可视区随窗口长高，不重叠、不留白、不抛错。
   - 打包：PyInstaller 需加 --collect-all customtkinter（见
     BUILD-WINDOWS-EXE.md 里的新 workflow YAML）。
 """
@@ -54,7 +56,7 @@ APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
-VERSION = "v1.0.8"
+VERSION = "v1.0.9"
 
 # ---------------- 配色：浅灰冷色底 + 白卡 + 现代蓝主色 ----------------
 C_BG = "#f4f6f8"        # 页面底色
@@ -265,6 +267,8 @@ class App(ctk.CTk):
         self.settings = load_settings()
         self._grid_cols_cached = 3
         self._relayout_after = None
+        self._relayout_busy = False  # 防重入：重建清单时不再触发新的重建
+        self._relayout_pending = False  # 重建期间又有尺寸变化：重建完再补一次
         self._build_templates()
         self._build_ui()
         self._apply_settings()
@@ -513,7 +517,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(log_head, text="出错时先看这里，或点“查看运行日志”打开 run.log",
                      font=_font(10), text_color=C_MUTED).pack(
             side="left", pady=(12, 4))
-        self.log_text = ctk.CTkTextbox(log_card, height=110,
+        self.log_text = ctk.CTkTextbox(log_card, height=88,
                                        font=("Consolas", 11),
                                        fg_color=C_LOG_BG,
                                        text_color=C_LOG_FG,
@@ -543,22 +547,41 @@ class App(ctk.CTk):
                              text_color=C_ACCENT, corner_radius=8,
                              height=28, width=64)
 
-    # ---------------- 响应式网格：宽 3 列 / 中 2 列 / 窄 1 列 ----------------
+    # ---------------- 响应式网格：超宽 5 列 / 宽 4 列 / 常规 3 列 / 中 2 列 / 窄 1 列 ----------------
     def _calc_grid_cols(self):
-        """按清单实际宽度算列数（卡片最小宽约 300px）。"""
+        """按清单实际宽度算列数（卡片最小宽约 300px）。
+        旧版上限 3 列：全屏 1920px 时每张卡被拉到 ~600px 宽，内容只占
+        左边一小块，看起来像布局崩坏；2560px 时更甚。新版按宽度分档，
+        全屏也能铺满，不留大片空白卡。"""
         try:
             w = self.check_scroll.winfo_width()
         except Exception:  # noqa: BLE001
             w = 0
         if w < 50:  # 刚启动、宽度还没量出来：按默认窗口宽估算
             w = 1080
-        if w >= 920:
+        if w >= 2000:
+            return 5
+        if w >= 1500:
+            return 4
+        if w >= 1050:
             return 3
-        if w >= 560:
+        if w >= 700:
             return 2
         return 1
 
     def _on_scroll_resize(self, event):
+        # 只响应清单自身的尺寸变化；重建进行中不再排队新的重建
+        # （重建会销毁/新建 90 多个子控件，每一步都触发 <Configure>，
+        # 不设防会在全屏切换的尺寸跳变里反复重建、界面卡死）。
+        # 忙时只记一个 pending，重建结束后再补一次，避免丢掉尺寸变化。
+        if self._relayout_busy:
+            self._relayout_pending = True
+            return
+        try:
+            if event.widget is not self.check_scroll:
+                return
+        except Exception:  # noqa: BLE001
+            pass
         # 窗口拉宽/拉窄可能改变列数：防抖 200ms 后重排（不丢勾选、不跳滚动）
         if self._relayout_after is not None:
             try:
@@ -569,9 +592,17 @@ class App(ctk.CTk):
 
     def _maybe_relayout_grid(self):
         self._relayout_after = None
-        cols = self._calc_grid_cols()
-        if cols != self._grid_cols_cached:
-            self._rebuild_checklist(preserve_scroll=True)
+        if self._relayout_busy:
+            return
+        self._relayout_busy = True
+        try:
+            cols = self._calc_grid_cols()
+            if cols != self._grid_cols_cached:
+                self._rebuild_checklist(preserve_scroll=True)
+        except Exception:  # noqa: BLE001 - 尺寸变化时的异常绝不能把界面卡死
+            log_to_file("重排网格出错：\n" + traceback.format_exc())
+        finally:
+            self._relayout_busy = False
 
     def _set_mode(self, mode):
         self.mode.set(mode)
@@ -664,6 +695,20 @@ class App(ctk.CTk):
         self._rebuild_checklist(preserve_scroll=True)
 
     def _rebuild_checklist(self, preserve_scroll=False):
+        # 重建期间把 _relayout_busy 置位：重建中触发的 <Configure> 不会
+        # 再排队重建（见 _on_scroll_resize）；忙时攒下的尺寸变化在 finally
+        # 里补一次防抖重排，不会丢。
+        self._relayout_busy = True
+        try:
+            self._rebuild_checklist_inner(preserve_scroll)
+        finally:
+            self._relayout_busy = False
+            if self._relayout_pending:
+                self._relayout_pending = False
+                self._relayout_after = self.after(
+                    200, self._maybe_relayout_grid)
+
+    def _rebuild_checklist_inner(self, preserve_scroll=False):
         # CTkScrollableFrame 的滚动位置用 _parent_canvas 的 yview 管理
         try:
             yview = (self.check_scroll._parent_canvas.yview()[0]
