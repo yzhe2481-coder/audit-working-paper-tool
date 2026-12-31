@@ -18,6 +18,9 @@
   - 复选框不用 ttk.Checkbutton：clam 主题在 Windows 上把选中态画成
     交叉的 ×，且字号小时难以辨认。这里用 Canvas 手绘圆角方框 +
     白色对勾折线（✓），选中态明确无歧义。
+  - 分组可收缩：每个循环分组标题带 ▾/▸ 切换箭头，点标题收起/展开
+    该组；收起只隐藏行，不丢失勾选状态，折叠状态记入 settings.json；
+    搜索时有匹配的分组自动展开，滚动区域每次重建后都重新计算。
   - 滚轮：旧版只在 Canvas 本体上绑了 <MouseWheel>，鼠标停在复选框、
     标签等子控件上时事件根本到不了 Canvas，所以"滑不动"。
     新版用 bind_all 拦截滚轮事件，再用 winfo_containing 判断指针
@@ -48,7 +51,7 @@ APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
-VERSION = "v1.0.5"
+VERSION = "v1.0.6"
 
 # ---------------- 配色（现代扁平、克制） ----------------
 C_BG = "#eef2f7"        # 页面底色
@@ -245,6 +248,8 @@ class App(tk.Tk):
         self.log_q = queue.Queue()
         self.running = False
         self.templates = []  # (prefix, display, cycle, manual, var)
+        # 每组是否收起（默认全部展开；_apply_settings 会从 settings 恢复）
+        self.collapsed = {cycle: False for cycle in CYCLE_ORDER}
         self.settings = load_settings()
         self._build_templates()
         self._build_ui()
@@ -448,6 +453,10 @@ class App(tk.Tk):
         self.count_var = tk.StringVar()
         tk.Label(head, textvariable=self.count_var, bg=C_CARD,
                  fg=C_MUTED, font=("", 10)).pack(side="left", padx=(10, 0))
+        ttk.Button(head, text="全部收起",
+                   command=self._collapse_all).pack(side="right", padx=(4, 0))
+        ttk.Button(head, text="全部展开",
+                   command=self._expand_all).pack(side="right", padx=(4, 0))
         ttk.Button(head, text="全不选",
                    command=self._select_none).pack(side="right", padx=(4, 0))
         ttk.Button(head, text="全选",
@@ -604,6 +613,12 @@ class App(tk.Tk):
             for t in self.templates:
                 if not t["manual"]:
                     t["var"].set(t["prefix"] in wanted)
+        collapsed = s.get("collapsed")
+        if isinstance(collapsed, list):
+            hidden = set(collapsed)
+            for cycle in CYCLE_ORDER:
+                self.collapsed[cycle] = cycle in hidden
+            self._rebuild_checklist()
         self._update_count()
 
     def _persist_settings(self, selected):
@@ -616,10 +631,39 @@ class App(tk.Tk):
             "cutoff": self.cutoff_var.get().strip(),
             "out": self.out_var.get().strip(),
             "selected": selected,
+            "collapsed": [c for c in CYCLE_ORDER if self.collapsed.get(c)],
         })
 
-    # ---------------- 勾选清单 ----------------
-    def _rebuild_checklist(self):
+    # ---------------- 勾选清单（分组可收缩） ----------------
+    def _save_collapsed_state(self):
+        """折叠状态单独记入 settings.json（不依赖点开始填写才保存）。"""
+        data = load_settings()
+        data["collapsed"] = [c for c in CYCLE_ORDER if self.collapsed.get(c)]
+        save_settings(data)
+
+    def _toggle_cycle(self, cycle):
+        self.collapsed[cycle] = not self.collapsed.get(cycle, False)
+        self._save_collapsed_state()
+        self._rebuild_checklist(preserve_scroll=True)
+
+    def _expand_all(self):
+        for cycle in CYCLE_ORDER:
+            self.collapsed[cycle] = False
+        self._save_collapsed_state()
+        self._rebuild_checklist(preserve_scroll=True)
+
+    def _collapse_all(self):
+        for cycle in CYCLE_ORDER:
+            self.collapsed[cycle] = True
+        self._save_collapsed_state()
+        self._rebuild_checklist(preserve_scroll=True)
+
+    def _rebuild_checklist(self, preserve_scroll=False):
+        # 记住当前滚动位置：点收起/展开时不跳回顶部；搜索时重置到顶部。
+        try:
+            yview = self._check_canvas.yview()[0] if preserve_scroll else 0.0
+        except (tk.TclError, AttributeError):
+            yview = 0.0
         for w in self.check_frame.winfo_children():
             w.destroy()
         keyword = self.search_var.get().strip().lower()
@@ -631,22 +675,40 @@ class App(tk.Tk):
                          or keyword in t["prefix"].lower()]
             if not items:
                 continue
+            # 搜索时有匹配的组自动展开（不改保存的折叠状态，清掉搜索即恢复）
+            is_collapsed = bool(self.collapsed.get(cycle)) and not keyword
+            arrow = "▸" if is_collapsed else "▾"
             head = tk.Frame(self.check_frame, bg=C_CARD)
             head.pack(fill="x", padx=4, pady=(8, 2))
             tk.Frame(head, bg=C_ACCENT, width=4).pack(side="left",
                                                       fill="y", padx=(6, 0))
+            arrow_lbl = tk.Label(head, text=arrow, bg=C_CARD, fg=C_ACCENT,
+                                 font=("", 11, "bold"), width=2)
+            arrow_lbl.pack(side="left")
             n_sel = sum(1 for t in items if t["var"].get())
             n_tot = sum(1 for t in items if not t["manual"])
-            tk.Label(head, text=f"{cycle}", bg=C_CARD, fg=C_NAVY,
-                     font=("", 11, "bold")).pack(side="left", padx=(8, 4))
-            tk.Label(head, text=f"已选 {n_sel}/{n_tot}", bg=C_CARD,
-                     fg=C_MUTED, font=("", 9)).pack(side="left")
+            name_lbl = tk.Label(head, text=f"{cycle}", bg=C_CARD, fg=C_NAVY,
+                                font=("", 11, "bold"))
+            name_lbl.pack(side="left", padx=(2, 4))
+            count_lbl = tk.Label(head, text=f"已选 {n_sel}/{n_tot}", bg=C_CARD,
+                                 fg=C_MUTED, font=("", 9))
+            count_lbl.pack(side="left")
             ttk.Button(head, text="全选本组", style="Link.TButton",
                        command=lambda c=cycle: self._select_group(c, True)).pack(
                 side="right", padx=2)
             ttk.Button(head, text="清空本组", style="Link.TButton",
                        command=lambda c=cycle: self._select_group(c, False)).pack(
                 side="right", padx=2)
+            # 点标题区（箭头/组名/已选数）收起或展开该组；
+            # 全选/清空按钮是独立控件，点的不是标题，不触发切换。
+            for w in (head, arrow_lbl, name_lbl, count_lbl):
+                w.bind("<Button-1>",
+                       lambda e, c=cycle: self._toggle_cycle(c))
+                w.configure(cursor="hand2")
+            if is_collapsed:
+                # 收起：只隐藏本组行，勾选状态存在 templates 的 BooleanVar 里，
+                # 不会被销毁/重建影响。
+                continue
             for t in items:
                 label = t["display"]
                 if label.startswith(t["prefix"]):
@@ -657,7 +719,12 @@ class App(tk.Tk):
                 tk.Frame(self.check_frame, bg=C_ROW_LINE,
                          height=1).pack(fill="x", padx=14)
         self._update_count()
-        self._check_canvas.yview_moveto(0)
+        # 重建后立即重算滚动区域，否则收起后画布还按旧高度滚动，
+        # 会出现大片空白或滚不到底；再恢复滚动位置。
+        self.check_frame.update_idletasks()
+        self._check_canvas.configure(
+            scrollregion=self._check_canvas.bbox("all"))
+        self._check_canvas.yview_moveto(min(max(yview, 0.0), 1.0))
 
     def _update_count(self):
         n = sum(1 for t in self.templates if t["var"].get())
