@@ -27,10 +27,25 @@
     分组可收缩，折叠状态记入 settings.json；搜索时有匹配的分组自动展开。
     全屏/最大化时网格按新宽度重排（防抖 + 防重入，勾选与滚动位置保留），
     清单可视区随窗口长高，不重叠、不留白、不抛错。
+  - v1.0.10 窗口尺寸按屏幕自适应：默认宽 min(1160, 屏宽-32)、高
+    min(880, 屏高-72) 并居中，minsize 降到 720x520；旧版写死 1160x900
+    在 1366x768 的本上直接溢出屏幕。日志框 88→64px、顶栏 64→56px，
+    让窗口在小屏上也能缩下来；布局完成后再量一次兜底收进屏幕。
+  - v1.0.12 另修一个跑起来卡死的真 bug：工作线程解析序时账时触发
+    垃圾回收，终结 tkinter Font 对象要调 Tcl 命令，只能在主线程跑，
+    在工作线程里就卡死在 font.py __del__（命令行 28 秒跑完，GUI 里
+    180 秒跑不完）。修法：工作线程 gc.disable()，结束后主线程回收。
+  - v1.0.11 修小屏下的两个连锁死结：(1) 卡片 3 列内容宽约 1050px，
+    把清单滚动框的宽度钉死，窗口再窄列数也不降、横向溢出——列数
+    改按窗口宽算 + 窗口尺寸变化直接触发重排，卡片收窄到约 270px；
+    (2) 固定高度的区块（输入卡片 290 + 操作条 + 日志）把清单挤到
+    只剩 72px、600 高时直接看不见——压缩各区留白，矮窗口自动收起
+    嵌入式日志框和底栏说明，清单始终留出可滚动的高度。
   - 打包：PyInstaller 需加 --collect-all customtkinter（见
     BUILD-WINDOWS-EXE.md 里的新 workflow YAML）。
 """
 import datetime
+import gc
 import json
 import os
 import queue
@@ -56,7 +71,7 @@ APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
-VERSION = "v1.0.9"
+VERSION = "v1.0.12"
 
 # ---------------- 配色：浅灰冷色底 + 白卡 + 现代蓝主色 ----------------
 C_BG = "#f4f6f8"        # 页面底色
@@ -194,24 +209,24 @@ class CheckCard(ctk.CTkFrame):
             checkmark_color="white", border_color="#94a3b8",
             state="disabled" if manual else "normal",
             command=self._on_check)
-        self.checkbox.grid(row=0, column=0, padx=(12, 2), pady=12, sticky="w")
+        self.checkbox.grid(row=0, column=0, padx=(10, 2), pady=8, sticky="w")
         self.badge = ctk.CTkLabel(
             self, text=prefix, font=_font(11, "bold"),
             text_color=C_ACCENT_DARK if not manual else C_MUTED,
             fg_color=C_ACCENT_SOFT if not manual else "#f1f5f9",
-            corner_radius=6, width=52, height=24)
-        self.badge.grid(row=0, column=1, padx=(4, 2), pady=12, sticky="w")
+            corner_radius=6, width=48, height=24)
+        self.badge.grid(row=0, column=1, padx=(4, 2), pady=8, sticky="w")
         fg = C_MUTED if manual else C_TEXT
         self.name_lbl = ctk.CTkLabel(
             self, text=name, font=_font(11), text_color=fg,
-            anchor="w", wraplength=210, justify="left")
-        self.name_lbl.grid(row=0, column=2, padx=(4, 6), pady=12,
+            anchor="w", wraplength=170, justify="left")
+        self.name_lbl.grid(row=0, column=2, padx=(4, 4), pady=8,
                            sticky="w")
         self.grid_columnconfigure(2, weight=1)
         if manual:
             ctk.CTkLabel(self, text=MANUAL_NOTE, font=_font(10),
                          text_color="#9ca3af").grid(
-                row=0, column=3, padx=(2, 12), pady=12, sticky="e")
+                row=0, column=3, padx=(2, 12), pady=8, sticky="e")
         self._apply_state()
         if not manual:
             # 注意：不要给 checkbox 本身绑 <Button-1>——CTkCheckBox 自己
@@ -256,8 +271,19 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("审计底稿自动填写工具")
-        self.geometry("1160x900")
-        self.minsize(860, 680)
+        # ===== 窗口尺寸：按屏幕自适应，绝不溢出 =====
+        # 旧版写死 1160x900 + minsize 860x680：在 1366x768 的本上窗口
+        # 高 900 > 屏高 768，底部日志/底栏够不着；1024x600 更糟。
+        # 新版：默认宽取 min(1160, 屏宽-32)、高取 min(880, 屏高-72)，
+        # 居中显示；minsize 降到 720x520，让小屏也能缩下来。
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        win_w = max(560, min(1160, sw - 32))
+        win_h = max(480, min(880, sh - 72))
+        x = max(0, (sw - win_w) // 2)
+        y = max(0, (sh - win_h) // 2)
+        self.geometry(f"{win_w}x{win_h}+{x}+{y}")
+        self.minsize(min(720, win_w), min(520, win_h))
         self.configure(fg_color=C_BG)
         self.log_q = queue.Queue()
         self.running = False
@@ -273,6 +299,27 @@ class App(ctk.CTk):
         self._build_ui()
         self._apply_settings()
         self.after(100, self._poll_log)
+        # 窗口尺寸变化直接触发重排 + 矮窗口适配（见 _on_window_resize）。
+        self._last_win_size = None
+        self.bind("<Configure>", self._on_window_resize, add="+")
+        self.after(200, self._fit_small_window)
+        # 兜底：布局完成后再量一次，若窗口仍高于屏幕（极小屏/任务栏
+        # 占位等），强制收进屏幕内。正常情况 __init__ 的自适应尺寸
+        # 已够用，这行只是防止任何意外溢出。
+        self.after(150, self._clamp_to_screen)
+
+    def _clamp_to_screen(self):
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            w = min(self.winfo_width(), max(560, sw - 16))
+            h = min(self.winfo_height(), max(480, sh - 40))
+            if w != self.winfo_width() or h != self.winfo_height():
+                x = max(0, (sw - w) // 2)
+                y = max(0, (sh - h) // 2)
+                self.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------- 模板清单 ----------------
     def _build_templates(self):
@@ -290,27 +337,33 @@ class App(ctk.CTk):
     # ---------------- 界面 ----------------
     def _build_ui(self):
         self._run_controls = []  # 运行期间禁用的控件，跑完恢复
+        # 根窗口用 grid 不用 pack：pack 时 main 的期望高度（716px）超过
+        # 窗口，排在后面的底栏会被挤到 0 高、从 v1.0.8 起就一直看不见；
+        # grid 会先保证固定行（顶栏/步骤/底栏）的期望高度，再把剩余
+        # 高度全给 weight=1 的 main 行，清单被挤时先缩清单而不是底栏。
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         # ===== 顶栏：白底 + 标题 + 版本徽章 =====
         header = ctk.CTkFrame(self, fg_color=C_CARD, border_width=1,
                               border_color=C_BORDER, corner_radius=0,
-                              height=64)
-        header.pack(fill="x")
+                              height=56)
+        header.grid(row=0, column=0, sticky="ew")
         header.pack_propagate(False)
         ctk.CTkLabel(header, text="审计底稿自动填写工具",
                      font=_font(20, "bold"), text_color=C_TEXT).pack(
-            side="left", padx=(20, 12), pady=16)
+            side="left", padx=(20, 12), pady=12)
         ctk.CTkLabel(header, text="金蝶序时账 + 科目余额表  →  审计底稿",
                      font=_font(11), text_color=C_MUTED).pack(
-            side="left", pady=20)
+            side="left", pady=16)
         ctk.CTkLabel(header, text=VERSION, font=_font(10, "bold"),
                      text_color=C_ACCENT_DARK, fg_color=C_ACCENT_SOFT,
                      corner_radius=8, padx=10, pady=4).pack(
-            side="right", padx=20, pady=20)
+            side="right", padx=20, pady=16)
 
         # ===== 步骤指示：数字 + 文字，轻量不抢戏 =====
         steps = ctk.CTkFrame(self, fg_color="transparent")
-        steps.pack(fill="x", padx=20, pady=(14, 4))
+        steps.grid(row=1, column=0, sticky="ew", padx=20, pady=(8, 2))
         for i, txt in enumerate(("选择文件", "选择底稿", "开始填写")):
             ctk.CTkLabel(steps, text=str(i + 1), font=_font(11, "bold"),
                          text_color="white", fg_color=C_ACCENT,
@@ -323,7 +376,7 @@ class App(ctk.CTk):
                              text_color="#cbd5e1").pack(side="left", padx=10)
 
         main = ctk.CTkFrame(self, fg_color="transparent")
-        main.pack(fill="both", expand=True, padx=20, pady=8)
+        main.grid(row=2, column=0, sticky="nsew", padx=20, pady=8)
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(1, weight=1)  # 底稿清单占满剩余高度
 
@@ -334,12 +387,12 @@ class App(ctk.CTk):
         card1.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(card1, text="输入文件", font=_font(13, "bold"),
                      text_color=C_TEXT).grid(row=0, column=0, sticky="w",
-                                             padx=16, pady=(14, 6))
+                                             padx=16, pady=(10, 4))
         # 模式切换：分段式切换。CTkSegmentedButton 只有一个 text_color，
         # 选中段白字/未选中段深灰字做不到，所以用两个 CTkButton 自己拼，
         # 选中态蓝底白字，未选中态浅灰底深灰字。
         mode_box = ctk.CTkFrame(card1, fg_color="#eef2f7", corner_radius=8)
-        mode_box.grid(row=0, column=1, sticky="e", padx=16, pady=(14, 6))
+        mode_box.grid(row=0, column=1, sticky="e", padx=16, pady=(10, 4))
         self._mode_single_btn = ctk.CTkButton(
             mode_box, text="单家公司", font=_font(11, "bold"),
             corner_radius=7, height=30, width=96,
@@ -364,26 +417,26 @@ class App(ctk.CTk):
         self.single_frame.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(self.single_frame, text="科目余额表",
                      font=_font(11), text_color=C_TEXT).grid(
-            row=0, column=0, sticky="e", padx=(16, 8), pady=6)
+            row=0, column=0, sticky="e", padx=(16, 8), pady=4)
         ctk.CTkEntry(self.single_frame, textvariable=self.balance_var,
-                     font=_font(11), height=34, corner_radius=8,
+                     font=_font(11), height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=0, column=1,
-                                                 sticky="ew", padx=2, pady=6)
+                                                 sticky="ew", padx=2, pady=4)
         b1 = self._ghost_button(self.single_frame, "浏览…", self._pick_balance)
-        b1.grid(row=0, column=2, padx=(8, 16), pady=6)
+        b1.grid(row=0, column=2, padx=(8, 16), pady=4)
         ctk.CTkLabel(self.single_frame, text="序时账（可选）",
                      font=_font(11), text_color=C_TEXT).grid(
-            row=1, column=0, sticky="e", padx=(16, 8), pady=6)
+            row=1, column=0, sticky="e", padx=(16, 8), pady=4)
         ctk.CTkEntry(self.single_frame, textvariable=self.journal_var,
-                     font=_font(11), height=34, corner_radius=8,
+                     font=_font(11), height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=1, column=1,
-                                                 sticky="ew", padx=2, pady=6)
+                                                 sticky="ew", padx=2, pady=4)
         b2 = self._ghost_button(self.single_frame, "浏览…", self._pick_journal)
-        b2.grid(row=1, column=2, padx=(8, 16), pady=6)
+        b2.grid(row=1, column=2, padx=(8, 16), pady=4)
         ctk.CTkLabel(self.single_frame,
                      text="序时账用于账龄、月度分析、抽样、截止测试；不选也能出明细底稿。",
                      font=_font(10), text_color=C_MUTED).grid(
-            row=2, column=1, sticky="w", padx=2, pady=(0, 10))
+            row=2, column=1, sticky="w", padx=2, pady=(0, 6))
         self._run_controls += [b1, b2]
 
         self.batch_frame = ctk.CTkFrame(card1, fg_color="transparent")
@@ -391,48 +444,48 @@ class App(ctk.CTk):
         self.batch_frame.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(self.batch_frame, text="批量文件夹",
                      font=_font(11), text_color=C_TEXT).grid(
-            row=0, column=0, sticky="e", padx=(16, 8), pady=6)
+            row=0, column=0, sticky="e", padx=(16, 8), pady=4)
         ctk.CTkEntry(self.batch_frame, textvariable=self.batch_var,
-                     font=_font(11), height=34, corner_radius=8,
+                     font=_font(11), height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=0, column=1,
-                                                 sticky="ew", padx=2, pady=6)
+                                                 sticky="ew", padx=2, pady=4)
         b3 = self._ghost_button(self.batch_frame, "浏览…", self._pick_batch)
-        b3.grid(row=0, column=2, padx=(8, 16), pady=6)
+        b3.grid(row=0, column=2, padx=(8, 16), pady=4)
         ctk.CTkLabel(self.batch_frame,
                      text="每家一个子文件夹，内放余额表 + 序时账；文件夹名可带 _YYYY-MM-DD 作截止日。",
                      font=_font(10), text_color=C_MUTED).grid(
-            row=1, column=1, sticky="w", padx=2, pady=(0, 10))
+            row=1, column=1, sticky="w", padx=2, pady=(0, 6))
         self.batch_frame.grid_remove()
         self._run_controls += [b3]
 
         info = ctk.CTkFrame(card1, fg_color="transparent")
-        info.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 12))
+        info.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 8))
         info.grid_columnconfigure(1, weight=1)
         info.grid_columnconfigure(3, weight=1)
         ctk.CTkLabel(info, text="被审计单位", font=_font(11),
                      text_color=C_TEXT).grid(row=0, column=0, sticky="e",
-                                             padx=(16, 8), pady=6)
+                                             padx=(16, 8), pady=4)
         ctk.CTkEntry(info, textvariable=self.company_var, font=_font(11),
-                     height=34, corner_radius=8,
+                     height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=0, column=1, sticky="ew",
-                                                 padx=2, pady=6)
+                                                 padx=2, pady=4)
         ctk.CTkLabel(info, text="截止日", font=_font(11),
                      text_color=C_TEXT).grid(row=0, column=2, sticky="e",
-                                             padx=(12, 8), pady=6)
+                                             padx=(12, 8), pady=4)
         ctk.CTkEntry(info, textvariable=self.cutoff_var, width=130,
-                     font=_font(11), height=34, corner_radius=8,
+                     font=_font(11), height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=0, column=3, sticky="w",
-                                                 padx=2, pady=6)
+                                                 padx=2, pady=4)
         ctk.CTkLabel(info, text="输出目录", font=_font(11),
                      text_color=C_TEXT).grid(row=1, column=0, sticky="e",
-                                             padx=(16, 8), pady=6)
+                                             padx=(16, 8), pady=4)
         ctk.CTkEntry(info, textvariable=self.out_var, font=_font(11),
-                     height=34, corner_radius=8,
+                     height=32, corner_radius=8,
                      border_color=C_BORDER).grid(row=1, column=1,
                                                  columnspan=2, sticky="ew",
-                                                 padx=2, pady=6)
+                                                 padx=2, pady=4)
         b4 = self._ghost_button(info, "浏览…", self._pick_out)
-        b4.grid(row=1, column=3, sticky="w", padx=(8, 16), pady=6)
+        b4.grid(row=1, column=3, sticky="w", padx=(8, 16), pady=4)
         self._run_controls += [b4]
 
         # ===== 卡片 2：选择底稿（占满剩余高度） =====
@@ -457,7 +510,7 @@ class App(ctk.CTk):
         self._link_button(head, "全选", self._select_all).pack(side="right")
         self.search_var = ctk.StringVar()
         self.search_var.trace_add("write", lambda *a: self._rebuild_checklist())
-        search = ctk.CTkEntry(head, textvariable=self.search_var, width=200,
+        search = ctk.CTkEntry(head, textvariable=self.search_var, width=160,
                               font=_font(11), height=32, corner_radius=8,
                               border_color=C_BORDER,
                               placeholder_text="搜索底稿，如 应收 / SX2")
@@ -465,12 +518,16 @@ class App(ctk.CTk):
         self._update_count()
 
         # CTkScrollableFrame 自带滚轮滚动，不再需要 Canvas + 全局滚轮拦截
+        # height=120 只是“期望最小高”：清单真正高度由网格 weight=1 撑满
+        # 剩余空间。不写死高度不行——默认 200 会让 main 的期望总高
+        # （716px）超过 696 高的窗口，pack 时最后的底栏说明被挤到 0 高、
+        # 从 v1.0.8 起就一直看不见。
         self.check_scroll = ctk.CTkScrollableFrame(
-            card2, fg_color="transparent", corner_radius=0,
+            card2, fg_color="transparent", corner_radius=0, height=120,
             scrollbar_button_color="#cbd5e1",
             scrollbar_button_hover_color="#94a3b8")
         self.check_scroll.grid(row=1, column=0, sticky="nsew",
-                               padx=(8, 2), pady=(0, 10))
+                               padx=(8, 2), pady=(0, 6))
         self.check_frame = self.check_scroll  # 子控件直接挂在可滚动帧上
         # 注意：必须 add="+"——CTkScrollableFrame 自己也在 <Configure> 上
         # 绑了更新 scrollregion 的回调，不加会把它覆盖掉，清单就滚不动了。
@@ -485,9 +542,9 @@ class App(ctk.CTk):
         self.run_btn = ctk.CTkButton(
             action, text="▶  开始填写", font=_font(12, "bold"),
             fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
-            text_color="white", corner_radius=10, height=42, width=150,
+            text_color="white", corner_radius=10, height=38, width=150,
             command=self._run)
-        self.run_btn.pack(side="left", padx=16, pady=12)
+        self.run_btn.pack(side="left", padx=16, pady=10)
         self._ghost_button(action, "打开输出文件夹",
                            self._open_out).pack(side="left", padx=4)
         self._ghost_button(action, "查看运行日志",
@@ -496,7 +553,7 @@ class App(ctk.CTk):
                                            corner_radius=4,
                                            fg_color="#e5e7eb",
                                            progress_color=C_ACCENT)
-        self.progress.pack(side="left", padx=(16, 8), pady=12)
+        self.progress.pack(side="left", padx=(16, 8), pady=10)
         self.progress.set(0)
         self.pct_var = ctk.StringVar(value="")
         ctk.CTkLabel(action, textvariable=self.pct_var, font=_font(10),
@@ -506,30 +563,34 @@ class App(ctk.CTk):
                      text_color=C_TEXT).pack(side="left", padx=(8, 4))
 
         # ===== 运行日志（深色终端风，固定高度不抢空间） =====
-        log_card = ctk.CTkFrame(main, fg_color=C_CARD, border_width=1,
-                                border_color=C_BORDER, corner_radius=12)
+        # 矮窗口时 _fit_small_window 会把它整个收起（日志仍写 run.log）。
+        self.log_card = ctk.CTkFrame(main, fg_color=C_CARD, border_width=1,
+                                     border_color=C_BORDER, corner_radius=12)
+        log_card = self.log_card
         log_card.grid(row=3, column=0, sticky="ew", pady=(12, 0))
         log_head = ctk.CTkFrame(log_card, fg_color="transparent")
         log_head.pack(fill="x")
         ctk.CTkLabel(log_head, text="运行日志", font=_font(12, "bold"),
                      text_color=C_TEXT).pack(side="left", padx=16,
-                                             pady=(12, 4))
+                                             pady=(8, 2))
         ctk.CTkLabel(log_head, text="出错时先看这里，或点“查看运行日志”打开 run.log",
                      font=_font(10), text_color=C_MUTED).pack(
-            side="left", pady=(12, 4))
-        self.log_text = ctk.CTkTextbox(log_card, height=88,
+            side="left", pady=(8, 2))
+        self.log_text = ctk.CTkTextbox(log_card, height=32,
                                        font=("Consolas", 11),
                                        fg_color=C_LOG_BG,
                                        text_color=C_LOG_FG,
                                        corner_radius=8, border_width=0)
-        self.log_text.pack(fill="x", padx=12, pady=(0, 12))
+        self.log_text.pack(fill="x", padx=12, pady=(0, 8))
         self.log_text.configure(state="disabled")
 
         # ===== 底栏 =====
         self._update_mode_buttons()
-        ctk.CTkLabel(self, text="数据仅在本地运行，不上传  ·  4 个手工模板（股份支付、递延所得税资产/负债、所得税费用）暂不支持自动填写",
-                     font=_font(10), text_color=C_MUTED).pack(
-            fill="x", padx=20, pady=(0, 10))
+        self._footer_lbl = ctk.CTkLabel(
+            self, text="数据仅在本地运行，不上传  ·  4 个手工模板（股份支付、递延所得税资产/负债、所得税费用）暂不支持自动填写",
+            font=_font(10), text_color=C_MUTED)
+        self._footer_lbl.grid(row=3, column=0, sticky="ew", padx=20,
+                              pady=(0, 10))
 
     def _ghost_button(self, parent, text, command):
         """次要按钮：白底 + 1px 灰边。"""
@@ -545,29 +606,77 @@ class App(ctk.CTk):
                              font=_font(11), fg_color="transparent",
                              hover_color=C_ACCENT_SOFT,
                              text_color=C_ACCENT, corner_radius=8,
-                             height=28, width=64)
+                             height=28, width=56)
 
     # ---------------- 响应式网格：超宽 5 列 / 宽 4 列 / 常规 3 列 / 中 2 列 / 窄 1 列 ----------------
     def _calc_grid_cols(self):
-        """按清单实际宽度算列数（卡片最小宽约 300px）。
-        旧版上限 3 列：全屏 1920px 时每张卡被拉到 ~600px 宽，内容只占
-        左边一小块，看起来像布局崩坏；2560px 时更甚。新版按宽度分档，
-        全屏也能铺满，不留大片空白卡。"""
+        """按窗口实际宽度算列数（卡片最小宽约 270px）。
+        旧版按清单滚动框的宽度算：3 列卡片内容宽约 1050px，把滚动框
+        的宽度钉死——窗口拉窄时滚动框宽度不变 → 列数永远 3 列 →
+        窗口横向溢出、卡片被裁，死结。新版按窗口宽算，阈值按窗口宽标定
+        （默认 1160 窗口 → 3 列；760 窗口 → 2 列；560 窗口 → 1 列）。"""
         try:
-            w = self.check_scroll.winfo_width()
+            w = self.winfo_width()
         except Exception:  # noqa: BLE001
             w = 0
         if w < 50:  # 刚启动、宽度还没量出来：按默认窗口宽估算
             w = 1080
-        if w >= 2000:
+        avail = w - 80  # 左右留白 + 滚动条
+        if avail >= 1900:
             return 5
-        if w >= 1500:
+        if avail >= 1400:
             return 4
-        if w >= 1050:
+        if avail >= 950:
             return 3
-        if w >= 700:
+        if avail >= 620:
             return 2
         return 1
+
+    def _on_window_resize(self, event):
+        # 窗口本身尺寸变化（拉宽/拉窄/最大化/还原）直接触发重排。
+        # 旧版只监听清单滚动框的 <Configure>，而滚动框宽度被 3 列内容
+        # 钉死、拉窄窗口时根本不变，所以重排永远不触发——这是横向
+        # 溢出的死结之一。只响应根窗口自己的事件，且宽/高没变时不排队。
+        try:
+            if event.widget is not self:
+                return
+            size = (event.width, event.height)
+        except Exception:  # noqa: BLE001
+            return
+        if size == getattr(self, "_last_win_size", None):
+            return
+        self._last_win_size = size
+        if self._relayout_busy:
+            self._relayout_pending = True
+            return
+        if self._relayout_after is not None:
+            try:
+                self.after_cancel(self._relayout_after)
+            except Exception:  # noqa: BLE001
+                pass
+        self._relayout_after = self.after(200, self._maybe_relayout_grid)
+
+    def _fit_small_window(self):
+        """矮窗口自动收起次要区块，给清单留出可滚动高度。
+        固定高度的区块（输入卡片约 260 + 操作条 + 日志框）在 600 高
+        的窗口里会把清单挤到 0——实测 v1.0.10 在 600 高时清单只有
+        72px 且与操作条重叠。窗口高 < 640 时收起嵌入式日志框
+        （日志仍写 run.log，操作条的“查看运行日志”照常用），
+        高 < 620 时再收起底栏说明；窗口拉高后自动恢复。"""
+        try:
+            h = self.winfo_height()
+            if h < 50:
+                return
+            if h < 640:
+                self.log_card.grid_remove()
+            else:
+                self.log_card.grid()
+            if h < 620:
+                self._footer_lbl.grid_remove()
+            else:
+                self._footer_lbl.grid(row=3, column=0, sticky="ew")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_scroll_resize(self, event):
         # 只响应清单自身的尺寸变化；重建进行中不再排队新的重建
@@ -599,6 +708,7 @@ class App(ctk.CTk):
             cols = self._calc_grid_cols()
             if cols != self._grid_cols_cached:
                 self._rebuild_checklist(preserve_scroll=True)
+            self._fit_small_window()
         except Exception:  # noqa: BLE001 - 尺寸变化时的异常绝不能把界面卡死
             log_to_file("重排网格出错：\n" + traceback.format_exc())
         finally:
@@ -736,7 +846,7 @@ class App(ctk.CTk):
             arrow = "▸" if is_collapsed else "▾"
             head = ctk.CTkFrame(self.check_frame, fg_color="transparent")
             head.grid(row=grid_row, column=0, columnspan=cols,
-                      sticky="ew", padx=4, pady=(10, 4))
+                      sticky="ew", padx=4, pady=(6, 2))
             grid_row += 1
             ctk.CTkFrame(head, fg_color=C_ACCENT, width=4, height=1,
                          corner_radius=2).pack(side="left", fill="y",
@@ -886,6 +996,9 @@ class App(ctk.CTk):
                         self.progress.set(i / n if n else 0)
                         self.pct_var.set(f"{int(i * 100 / n)}%")
                         self._set_status(f"正在填 {prefix}（{i}/{n}）…")
+                elif kind == "gc":
+                    # 工作线程结束后的垃圾回收放主线程做（见 _worker 注释）。
+                    gc.collect()
                 elif kind == "done":
                     self._on_done(text)
         except queue.Empty:
@@ -1010,6 +1123,9 @@ class App(ctk.CTk):
                 self._append_log("已取消（输出目录已有文件）。")
                 return
         self._persist_settings(selected)
+        # 先在主线程回收一次：把界面重建产生的 tkinter 垃圾对象
+        # （Font 等）在安全的线程里终结掉（见 _worker 的 gc 说明）。
+        gc.collect()
         self._set_running(True)
         self.progress.set(0)
         self.pct_var.set("0%")
@@ -1018,6 +1134,15 @@ class App(ctk.CTk):
         threading.Thread(target=self._worker, args=(job,), daemon=True).start()
 
     def _worker(self, job):
+        # !!! 线程 + 垃圾回收死结（实测定位，v1.0.11 修）：
+        # 工作线程用 openpyxl 解析 5 万行序时账时大量分配对象，会触发
+        # 循环垃圾回收；而界面重建产生的大量 tkinter Font 垃圾对象
+        # 其 __del__ 要调 Tcl 命令，只能在主线程跑——在工作线程里回收
+        # 就会卡死在 tkinter/font.py 的 __del__ 里，表现为“点了开始
+        # 填写后一直转圈、永远跑不完”（命令行直接跑引擎 28 秒即完成）。
+        # 修法：工作线程里全程 gc.disable()，结束后发消息让主线程
+        # 的 _poll_log 做 gc.collect()；启动前 _run 已在主线程先回收一次。
+        gc.disable()
         log_to_file("工作线程已启动")
         if job[0] == "batch":
             log_to_file(f"正在读取批量文件夹：{job[1]}")
@@ -1058,6 +1183,8 @@ class App(ctk.CTk):
             self.log_q.put(("done", f"运行出错：{e}\n详情见 run.log"))
         finally:
             sys.stdout = old_stdout
+            gc.enable()
+            self.log_q.put(("gc", None))
 
 
 if __name__ == "__main__":
