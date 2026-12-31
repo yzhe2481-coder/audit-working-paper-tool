@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyinstaller openpyxl customtkinter
-      - run: pyinstaller --onefile --windowed --name "审计底稿工具" --add-data "templates;templates" --collect-all customtkinter audit_tool_gui.py
+      - run: pyinstaller --onefile --windowed --name "审计底稿工具" --collect-all customtkinter audit_tool_gui.py
       - name: Publish exe as release
         uses: softprops/action-gh-release@v2
         with:
